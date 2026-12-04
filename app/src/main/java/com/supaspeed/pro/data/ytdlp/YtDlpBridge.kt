@@ -39,12 +39,47 @@ class YtDlpBridge {
                 }
             }
         }
+
+        /**
+         * Never show a raw yt-dlp / Python traceback in the UI. Maps any
+         * engine failure to one short, friendly line the user can act on.
+         */
+        fun friendlyError(e: Throwable): String {
+            val text = (e.message ?: "") + " " + (e.cause?.message ?: "")
+            return when {
+                text.contains("No address associated with hostname", ignoreCase = true) ||
+                    text.contains("Name or service not known", ignoreCase = true) ||
+                    text.contains("Unable to resolve", ignoreCase = true) ||
+                    text.contains("Temporary failure in name resolution", ignoreCase = true) ->
+                    "Couldn't reach YouTube (network/DNS). Check your connection and tap Retry."
+                text.contains("timed out", ignoreCase = true) ||
+                    text.contains("timeout", ignoreCase = true) ->
+                    "YouTube is taking too long to answer. Check your connection and tap Retry."
+                text.contains("Search failed", ignoreCase = true) ->
+                    "Search didn't work right now. Check your connection and tap Retry."
+                text.contains("Could not open this video", ignoreCase = true) ->
+                    "Couldn't open this video. It may be private, removed, or region-locked."
+                else -> "Something went wrong. Check your connection and tap Retry."
+            }
+        }
     }
 
     /** YouTube search. Returns up to 10 video summaries (no formats). */
     suspend fun search(query: String): List<VideoInfo> = withContext(Dispatchers.IO) {
         ensurePythonStarted()
         val json = callJsonWithRetry("search_json", query)
+        val arr = JSONArray(json)
+        buildList {
+            for (i in 0 until arr.length()) {
+                parseVideo(arr.getJSONObject(i), emptyList()).let { add(it) }
+            }
+        }
+    }
+
+    /** YouTube's real Trending feed (what the Home grid shows on launch). */
+    suspend fun trending(): List<VideoInfo> = withContext(Dispatchers.IO) {
+        ensurePythonStarted()
+        val json = callJsonWithRetry("trending_json")
         val arr = JSONArray(json)
         buildList {
             for (i in 0 until arr.length()) {

@@ -1,6 +1,7 @@
 package com.supaspeed.pro.ui.details
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,7 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.supaspeed.pro.data.ytdlp.YtDlpBridge
-import com.supaspeed.pro.ui.components.EmptyState
+import com.supaspeed.pro.ui.components.ErrorState
 import com.supaspeed.pro.ui.components.LoadingState
 import com.supaspeed.pro.ui.components.VideoItem
 import com.supaspeed.pro.ui.components.VyroPrimaryButton
@@ -66,9 +67,11 @@ fun VideoDetailsScreen(
 ) {
     var video by remember { mutableStateOf(initialVideo) }
     var error by remember { mutableStateOf<String?>(null) }
+    var reloadTick by remember { mutableStateOf(0) }
 
-    LaunchedEffect(videoUrl) {
+    LaunchedEffect(videoUrl, reloadTick) {
         if (video == null && videoUrl.isNotBlank()) {
+            error = null
             runCatching { YtDlpBridge().resolveUrl(videoUrl) }.onSuccess { info ->
                 video = VideoItem(
                     id = info.id.ifBlank { videoUrl },
@@ -81,7 +84,8 @@ fun VideoDetailsScreen(
                     videoUrl = info.webpageUrl.ifBlank { videoUrl },
                 )
             }.onFailure { e ->
-                error = e.message ?: "Could not load this video"
+                // Friendly line only — never the raw yt-dlp traceback.
+                error = YtDlpBridge.friendlyError(e)
             }
         }
     }
@@ -129,7 +133,11 @@ fun VideoDetailsScreen(
             }
         }
         when {
-            error != null -> EmptyState("Could not load video", error ?: "")
+            error != null -> ErrorState(
+                "Could not load video",
+                error ?: "",
+                onRetry = { reloadTick++ },
+            )
             video == null -> LoadingState("Loading video…")
             else -> {
                 val v = video!!
@@ -154,11 +162,15 @@ fun VideoDetailsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(12.dp))
+                    // The whole row is the Play button — before, only the
+                    // small red circle at the end was tappable, so the row
+                    // looked like a button that did nothing.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(26.dp))
                             .background(VyroElevated)
+                            .clickable { onPlay(v) }
                             .padding(vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

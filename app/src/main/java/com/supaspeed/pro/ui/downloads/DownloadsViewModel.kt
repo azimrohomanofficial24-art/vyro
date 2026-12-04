@@ -39,6 +39,15 @@ data class CompletedDownload(
     val sizeBytes: Long,
 )
 
+/** A download that failed — shown in its own section with the reason
+ *  and a Retry button, instead of silently disappearing. */
+data class FailedDownload(
+    val id: Long,
+    val title: String,
+    val thumbnailUrl: String,
+    val error: String,
+)
+
 /**
  * Minimal queue interface (per task brief). The download-engine agent's
  * `com.supaspeed.pro.data.download.DownloadRepository` should be adapted to
@@ -151,6 +160,9 @@ class DownloadsViewModel(
     private val _completed = MutableStateFlow<List<CompletedDownload>>(emptyList())
     val completed: StateFlow<List<CompletedDownload>> = _completed.asStateFlow()
 
+    private val _failed = MutableStateFlow<List<FailedDownload>>(emptyList())
+    val failed: StateFlow<List<FailedDownload>> = _failed.asStateFlow()
+
     private val _filter = MutableStateFlow("All")
     val filter: StateFlow<String> = _filter.asStateFlow()
 
@@ -185,6 +197,13 @@ class DownloadsViewModel(
     fun resume(id: Long) { queue.resume(id); viewModelScope.launch { refresh() } }
     fun cancel(id: Long) { queue.cancel(id); viewModelScope.launch { refresh() } }
     fun deleteCompleted(id: Long) { queue.deleteCompleted(id); viewModelScope.launch { refresh() } }
+
+    /** Retry a failed download: re-queues it — the engine resumes the
+     *  part files it already has and re-runs the merge. */
+    fun retryFailed(id: Long) { queue.resume(id); viewModelScope.launch { refresh() } }
+
+    /** Remove a failed download (deletes its part files + the row). */
+    fun deleteFailed(id: Long) { queue.cancel(id); viewModelScope.launch { refresh() } }
 
     fun moveToVault(file: File, vaultDir: File): Boolean = runCatching {
         if (!vaultDir.exists()) vaultDir.mkdirs()
@@ -235,6 +254,7 @@ class DownloadsViewModel(
     private fun refreshFromEngine(queue: com.supaspeed.pro.data.download.EngineDownloadQueue) {
         val activeList = mutableListOf<ActiveDownload>()
         val completedList = mutableListOf<CompletedDownload>()
+        val failedList = mutableListOf<FailedDownload>()
         queue.tasks.value.forEach { task ->
             when (task.statusEnum) {
                 com.supaspeed.pro.data.download.DownloadStatus.COMPLETED -> {
@@ -248,7 +268,21 @@ class DownloadsViewModel(
                         ),
                     )
                 }
-                com.supaspeed.pro.data.download.DownloadStatus.FAILED,
+                // Failed downloads used to drop out of BOTH lists here —
+                // the row hit 100% during the merge, the merge failed,
+                // and the video simply vanished. They now get their own
+                // section with the reason and a Retry button.
+                com.supaspeed.pro.data.download.DownloadStatus.FAILED -> {
+                    failedList.add(
+                        FailedDownload(
+                            id = task.id,
+                            title = task.title,
+                            thumbnailUrl = task.thumbnailUrl,
+                            error = task.error?.takeIf { it.isNotBlank() }
+                                ?: "Download failed",
+                        ),
+                    )
+                }
                 com.supaspeed.pro.data.download.DownloadStatus.CANCELLED -> Unit
                 else -> {
                     val state = when (task.statusEnum) {
@@ -274,6 +308,7 @@ class DownloadsViewModel(
         }
         _active.value = activeList
         _completed.value = completedList
+        _failed.value = failedList
         scanNewlyCompleted(completedList)
     }
 

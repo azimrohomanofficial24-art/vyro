@@ -289,10 +289,24 @@ class DownloadRepository private constructor(context: Context) {
                     is DownloadPlan.AudioOnly -> plan.audio
                     is DownloadPlan.Video -> plan.video
                 }
-                val finalFile = DownloadPaths.uniqueFile(
-                    dir, DownloadPaths.sanitizeFileName(info.title, primary.ext),
-                )
                 val mergeAudio = (plan as? DownloadPlan.Video)?.audio
+                // Container rule: MP4 cannot hold Opus/WebM audio and WebM
+                // cannot hold AAC — ffmpeg's "-c copy" merge refuses those
+                // pairs, so the merge failed at 100% and the download
+                // vanished (FAILED rows were dropped from the UI). MKV
+                // holds every codec pair, so any Opus/WebM stream forces
+                // a .mkv output. Audio-only downloads keep their native
+                // extension (no merge happens for them).
+                val outExt = when {
+                    mergeAudio != null &&
+                        (mergeAudio.ext.equals("webm", ignoreCase = true) ||
+                            mergeAudio.ext.equals("opus", ignoreCase = true)) -> "mkv"
+                    plan is DownloadPlan.Video && primary.ext.equals("webm", ignoreCase = true) -> "mkv"
+                    else -> primary.ext
+                }
+                val finalFile = DownloadPaths.uniqueFile(
+                    dir, DownloadPaths.sanitizeFileName(info.title, outExt),
+                )
                 task = task.copy(
                     title = info.title,
                     thumbnailUrl = info.thumbnailUrl,
@@ -308,7 +322,7 @@ class DownloadRepository private constructor(context: Context) {
                 audioUrl = task.audioDirectUrl
             }
             val needsMerge = audioUrl.isNotBlank()
-            val finalFile = File(task.filePath)
+            var finalFile = File(task.filePath)
 
             // ---- 2. Probe size + Range support (video, and audio when merging). ----
             val videoProbe = downloader.probe(task.directUrl, task.cookies)
@@ -364,28 +378,61 @@ class DownloadRepository private constructor(context: Context) {
                         "Incomplete file (${videoPart.length() + audioPart.length()}/$totalBytes bytes)",
                     )
                 }
-                // Both streams are done: the bar shows 100% while merging
-                // (a stream copy, usually a few seconds).
+                // Both streams are done: hold the bar at 99% while
+                // merging (a stream copy, usually a few seconds). It
+                // must not read 100% before the finished file exists —
+                // that was the "red line finishes, video vanishes"
+                // moment when the merge then failed.
                 val (videoChunks, audioChunks) = chunkLists!!
+                val mergingBytes = (totalBytes * 99 / 100).coerceAtLeast(0L)
                 dao.updateProgress(
-                    task.id, totalBytes, totalBytes, 0, 0,
+                    task.id, mergingBytes, totalBytes, 0, 0,
                     DownloadStatus.DOWNLOADING.name, chunkJson(videoChunks),
                 )
                 dao.updateAudioChunks(task.id, chunkJson(audioChunks))
                 val mergedTmp = File(task.filePath + MERGED_TMP_SUFFIX)
                 if (mergedTmp.exists()) mergedTmp.delete()
-                when (val result = MediaMerger.mergeVideoAudio(videoPart, audioPart, mergedTmp)) {
+                var merged = MediaMerger.mergeVideoAudio(videoPart, audioPart, mergedTmp)
+                var outFile = finalFile
+                var outTmp = mergedTmp
+                if (merged is MediaMerger.Result.Failure &&
+                    task.filePath.endsWith(".mp4", ignoreCase = true)
+                ) {
+                    // Container mismatch (usually Opus/WebM audio, which
+                    // MP4 cannot hold): retry the merge into .mkv, which
+                    // accepts any codec pair. This also heals older tasks
+                    // whose filePath still ends .mp4.
+                    mergedTmp.delete()
+                    outFile = File(task.filePath.substringBeforeLast('.') + ".mkv")
+                    outTmp = File(outFile.path + MERGED_TMP_SUFFIX)
+                    if (outTmp.exists()) outTmp.delete()
+                    merged = MediaMerger.mergeVideoAudio(videoPart, audioPart, outTmp)
+                }
+                when (merged) {
                     is MediaMerger.Result.Success -> {
-                        if (finalFile.exists()) finalFile.delete()
-                        if (!mergedTmp.renameTo(finalFile)) {
-                            mergedTmp.copyTo(finalFile, overwrite = true)
-                            mergedTmp.delete()
+                        if (outFile.exists()) outFile.delete()
+                        if (!outTmp.renameTo(outFile)) {
+                            outTmp.copyTo(outFile, overwrite = true)
+                            outTmp.delete()
                         }
                         videoPart.delete()
                         audioPart.delete()
+                        if (outFile != finalFile) {
+                            // Persist the new output path so Completed,
+                            // the player and the notification all use it.
+                            dao.updateResolved(
+                                task.id, task.directUrl, task.formatId, task.qualityLabel,
+                                outFile.name, outFile.path, totalBytes,
+                                task.audioDirectUrl, task.audioFormatId, task.audioTotalBytes,
+                            )
+                            task = task.copy(fileName = outFile.name, filePath = outFile.path)
+                            finalFile = outFile
+                        }
                     }
                     is MediaMerger.Result.Failure ->
-                        throw IllegalStateException("Could not combine video and audio: ${result.message}")
+                        // Short message only: merged.message carries raw
+                        // ffmpeg stderr, which must never reach the UI.
+                        throw IllegalStateException("Could not combine video and audio. Try again, or pick a lower quality.")
                 }
             } else {
                 val partFile = File(task.filePath + PART_SUFFIX)
@@ -532,7 +579,19 @@ class DownloadRepository private constructor(context: Context) {
 
     private suspend fun finishTask(task: DownloadTaskEntity, total: Long) {
         val file = File(task.filePath)
-        dao.markCompleted(task.id, file.length().coerceAtLeast(total), total, System.currentTimeMillis())
+        // Never mark a download completed unless the finished file is
+        // really on disk with content. The old code used
+        // file.length().coerceAtLeast(total), which stamped COMPLETED
+        // (with a faked-up size) even when the file was missing — the
+        // download then "vanished" from every list.
+        if (!file.exists() || file.length() <= 0) {
+            dao.updateStatus(task.id, DownloadStatus.FAILED.name, "Finished file is missing")
+            if (notificationsEnabled) {
+                DownloadNotifier.showFailed(appContext, task, "Finished file is missing")
+            }
+            return
+        }
+        dao.markCompleted(task.id, file.length(), total, System.currentTimeMillis())
         if (notificationsEnabled) {
             DownloadNotifier.showCompleted(appContext, task)
         }

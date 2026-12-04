@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +70,7 @@ import coil.compose.AsyncImage
 import com.supaspeed.pro.R
 import com.supaspeed.pro.ui.components.AudioFormat
 import com.supaspeed.pro.ui.components.EmptyState
+import com.supaspeed.pro.ui.components.ErrorState
 import com.supaspeed.pro.ui.components.LoadingState
 import com.supaspeed.pro.ui.components.SectionHeader
 import com.supaspeed.pro.ui.components.SupaspeedSearchBar
@@ -88,8 +91,9 @@ import com.supaspeed.pro.ui.theme.VyroWarning
 /**
  * Home (design 05): VYRO logo top-left, premium + bell top-right, search
  * bar (taps to Explore), hero card with Download button, Trending Now
- * grid. Every video shown comes from a real search through yt-dlp — the
- * feed starts empty and no demo video is ever seeded.
+ * grid. The grid auto-loads YouTube's real Trending feed on launch —
+ * it never sits empty by design. Every video shown comes from a real
+ * yt-dlp call — no demo video is ever seeded.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -114,11 +118,13 @@ fun HomeScreen(
     var selectedChip by remember { mutableStateOf("For you") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    // Detect a video link on the clipboard once when the screen appears.
+    // Detect a video link on the clipboard once when the screen appears,
+    // and auto-load the Trending feed so the grid is never empty.
     LaunchedEffect(Unit) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val text = clipboard?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
         if (HomeViewModel.looksLikeUrl(text)) viewModel.onClipboardLinkDetected(text)
+        if (!state.hasSearched) viewModel.loadTrending()
     }
 
     Column(
@@ -194,12 +200,23 @@ fun HomeScreen(
                     viewModel.search(link)
                 },
             ) {
-                Text(
-                    "Link found on clipboard — tap to download",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = VyroRed,
-                )
+                // The old text promised "tap to download" but the tap only
+                // resolved the link — the label now says what the tap does
+                // (open the video), and the X dismisses the banner.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Link found on clipboard — tap to open",
+                        modifier = Modifier.weight(1f).padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VyroRed,
+                    )
+                    IconButton(
+                        onClick = { viewModel.dismissClipboardLink() },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = VyroMuted)
+                    }
+                }
             }
         }
 
@@ -224,24 +241,18 @@ fun HomeScreen(
 
         Spacer(Modifier.height(16.dp))
         when {
-            state.isLoading -> LoadingState("Searching…")
-            state.error != null -> EmptyState("Search failed", state.error ?: "")
+            state.isLoading -> LoadingState(if (state.isTrendingFeed) "Loading trending…" else "Searching…")
+            state.error != null -> {
+                ErrorState("Couldn't load videos", state.error ?: "", onRetry = { viewModel.retry() })
+                Spacer(Modifier.height(8.dp))
+                SectionHeader("Trending searches")
+                Spacer(Modifier.height(8.dp))
+                TrendingSearchChips(viewModel)
+            }
             !state.hasSearched -> {
                 SectionHeader("Trending searches")
                 Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    viewModel.trendingSearches.forEach { term ->
-                        AssistChip(
-                            onClick = { viewModel.search(term) },
-                            label = { Text(term) },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = VyroSurface,
-                                labelColor = VyroText,
-                            ),
-                            border = null,
-                        )
-                    }
-                }
+                TrendingSearchChips(viewModel)
                 Spacer(Modifier.height(16.dp))
                 EmptyState(
                     "Search anything",
@@ -273,6 +284,21 @@ fun HomeScreen(
                                         .height(200.dp)
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(VyroElevated),
+                                )
+                                // Bottom scrim: the title sits over the
+                                // photo, so without it white text on a
+                                // bright thumbnail is unreadable.
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.Transparent,
+                                                    Color.Black.copy(alpha = 0.8f),
+                                                ),
+                                            ),
+                                        ),
                                 )
                                 Box(
                                     modifier = Modifier
@@ -390,6 +416,24 @@ fun HomeScreen(
                 },
                 onWatchLater = { selectedVideo = null },
                 onDismiss = { selectedVideo = null },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TrendingSearchChips(viewModel: HomeViewModel) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        viewModel.trendingSearches.forEach { term ->
+            AssistChip(
+                onClick = { viewModel.search(term) },
+                label = { Text(term) },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = VyroSurface,
+                    labelColor = VyroText,
+                ),
+                border = null,
             )
         }
     }

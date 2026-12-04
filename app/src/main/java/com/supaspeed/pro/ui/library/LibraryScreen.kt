@@ -124,7 +124,7 @@ fun LibraryScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text("Playlists", style = MaterialTheme.typography.titleSmall, color = VyroText)
-                        Text("${completed.size} downloaded", style = MaterialTheme.typography.bodySmall, color = VyroMuted)
+                        Text("Your collections", style = MaterialTheme.typography.bodySmall, color = VyroMuted)
                     }
                 }
             }

@@ -307,6 +307,34 @@ fun EmptyState(title: String, message: String, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Error state with a Retry button. The message must already be a short
+ * friendly line (see YtDlpBridge.friendlyError) — a raw traceback is
+ * never shown to the user anywhere in the app.
+ */
+@Composable
+fun ErrorState(title: String, message: String, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = VyroText, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = VyroMuted,
+            textAlign = TextAlign.Center,
+        )
+        if (onRetry != null) {
+            Spacer(Modifier.height(16.dp))
+            VyroPrimaryButton(text = "Retry", onClick = onRetry, modifier = Modifier.fillMaxWidth(0.6f))
+        }
+    }
+}
+
 @Composable
 fun LoadingState(message: String = "Loading…", modifier: Modifier = Modifier) {
     // Premium loading, used everywhere (Home / Explore / Details):

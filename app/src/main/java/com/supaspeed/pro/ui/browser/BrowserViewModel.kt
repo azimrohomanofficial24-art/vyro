@@ -83,6 +83,10 @@ class BrowserViewModel : ViewModel() {
         _uiState.value = _uiState.value.copy(bookmarks = _uiState.value.bookmarks.filterNot { it.url == url })
     }
 
+    fun clearHistory() {
+        _uiState.value = _uiState.value.copy(history = emptyList())
+    }
+
     /** Returns the WebView cookies for [url] so a signed-in download can reuse the user's session. */
     fun cookiesFor(url: String): String? =
         CookieManager.getInstance().getCookie(url)

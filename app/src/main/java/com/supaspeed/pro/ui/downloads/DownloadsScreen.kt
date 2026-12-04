@@ -116,6 +116,7 @@ fun DownloadsScreen(
     val context = LocalContext.current
     val active by viewModel.active.collectAsState()
     val completed by viewModel.completed.collectAsState()
+    val failed by viewModel.failed.collectAsState()
     val filter by viewModel.filter.collectAsState()
     val scope = rememberCoroutineScope()
     val settingsRepo = remember { SettingsRepository(context.applicationContext) }
@@ -175,6 +176,20 @@ fun DownloadsScreen(
                         onPause = { viewModel.pause(item.id) },
                         onResume = { viewModel.resume(item.id) },
                         onCancel = { viewModel.cancel(item.id) },
+                    )
+                }
+            }
+            // Failed downloads used to vanish from this screen entirely
+            // (the row hit 100% during the merge, the merge failed, and
+            // nothing remained). They now stay visible with the reason
+            // and a Retry button.
+            if (failed.isNotEmpty()) {
+                item { SectionHeader("Failed downloads") }
+                items(failed, key = { it.id }) { item ->
+                    FailedDownloadRow(
+                        item = item,
+                        onRetry = { viewModel.retryFailed(item.id) },
+                        onDelete = { viewModel.deleteFailed(item.id) },
                     )
                 }
             }
@@ -272,6 +287,33 @@ private fun ActiveDownloadRow(
                     IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) { Icon(Icons.Filled.Pause, contentDescription = "Pause download", tint = VyroRed) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FailedDownloadRow(
+    item: FailedDownload,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = VyroSurface), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = item.thumbnailUrl, contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(width = 72.dp, height = 44.dp).clip(RoundedCornerShape(8.dp)).background(VyroElevated),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, style = MaterialTheme.typography.titleSmall, color = VyroText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(item.error, style = MaterialTheme.typography.bodySmall, color = VyroError, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = VyroMuted) }
+            }
+            Spacer(Modifier.height(8.dp))
+            VyroPrimaryButton(text = "Retry download", onClick = onRetry, modifier = Modifier.fillMaxWidth())
         }
     }
 }

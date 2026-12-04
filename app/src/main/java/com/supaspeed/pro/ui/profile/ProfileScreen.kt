@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -50,6 +49,7 @@ import com.supaspeed.pro.data.download.DownloadRepository
 import com.supaspeed.pro.data.download.DownloadStatus
 import com.supaspeed.pro.ui.browser.SUPPORTED_SITES
 import com.supaspeed.pro.ui.components.SectionHeader
+import com.supaspeed.pro.ui.components.SiteBrandIcon
 import com.supaspeed.pro.ui.downloads.DownloadsViewModel
 import com.supaspeed.pro.ui.theme.VyroBackground
 import com.supaspeed.pro.ui.theme.VyroError
@@ -150,7 +150,7 @@ fun ProfileScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             ) {
                 Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Language, contentDescription = null, tint = VyroRed)
+                    SiteBrandIcon(site.name, size = 40.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(site.name, style = MaterialTheme.typography.titleSmall, color = VyroText)

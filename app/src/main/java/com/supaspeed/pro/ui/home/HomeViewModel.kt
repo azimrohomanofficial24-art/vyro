@@ -10,12 +10,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Home feed state. The feed starts EMPTY — no demo videos are ever seeded.
- * Results only appear after the user searches or pastes a link, via
- * [YtDlpBridge.search] (download-engine agent's class; assumed API:
- * `suspend fun search(query: String): List<YtDlpBridge.SearchResult>` where
- * SearchResult exposes title, uploader/channel, viewCount, durationSec,
- * thumbnailUrl and webpageUrl/videoUrl — see report if the bridge differs).
+ * Home feed state. On launch the feed auto-loads YouTube's real Trending
+ * feed ([loadTrending]) — the grid must never sit empty by design.
+ * Results only appear from real yt-dlp calls; no demo videos are ever
+ * seeded. [YtDlpBridge.search] (download-engine agent's class; assumed
+ * API: `suspend fun search(query: String): List<YtDlpBridge.SearchResult>`
+ * where SearchResult exposes title, uploader/channel, viewCount,
+ * durationSec, thumbnailUrl and webpageUrl/videoUrl — see report if the
+ * bridge differs).
  */
 data class HomeUiState(
     val query: String = "",
@@ -24,6 +26,8 @@ data class HomeUiState(
     val error: String? = null,
     val hasSearched: Boolean = false,
     val clipboardLink: String? = null,
+    /** True when the grid is showing the auto-loaded Trending feed. */
+    val isTrendingFeed: Boolean = false,
 )
 
 class HomeViewModel(
@@ -55,12 +59,56 @@ class HomeViewModel(
         _uiState.value = _uiState.value.copy(clipboardLink = null)
     }
 
+    /** Loads YouTube's real Trending feed for the Home grid. Called once
+     *  when Home first appears — the grid must never sit empty by design.
+     *  On failure the error is a short friendly line (never a raw
+     *  traceback) and the screen offers Retry + the trending chips. */
+    fun loadTrending() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                isLoading = true, error = null, hasSearched = true,
+                isTrendingFeed = true, query = "",
+            )
+            runCatching {
+                bridge.trending().map { r ->
+                    VideoItem(
+                        id = r.webpageUrl,
+                        title = r.title,
+                        channel = r.uploader,
+                        views = formatCount(r.viewCount),
+                        age = r.uploadDateLabel,
+                        durationSec = r.durationSec,
+                        thumbnailUrl = r.thumbnailUrl,
+                        videoUrl = r.webpageUrl,
+                    )
+                }
+            }.onSuccess { results ->
+                _uiState.value = _uiState.value.copy(isLoading = false, videos = results)
+            }.onFailure { e ->
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    videos = emptyList(),
+                    error = YtDlpBridge.friendlyError(e),
+                )
+            }
+        }
+    }
+
+    /** Re-runs whatever last filled the grid (trending feed or search). */
+    fun retry() {
+        if (_uiState.value.isTrendingFeed && _uiState.value.query.isBlank()) {
+            loadTrending()
+        } else {
+            search()
+        }
+    }
+
     /** Runs a real search through yt-dlp. A pasted URL is resolved directly. */
     fun search(query: String = _uiState.value.query) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null, hasSearched = true, query = trimmed)
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null, hasSearched = true, query = trimmed, isTrendingFeed = false)
             runCatching {
                 if (looksLikeUrl(trimmed)) {
                     listOf(resolveUrl(trimmed))
@@ -84,7 +132,8 @@ class HomeViewModel(
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     videos = emptyList(),
-                    error = e.message ?: "Search failed. Check your connection and try again.",
+                    // Friendly line only — never the raw Python traceback.
+                    error = YtDlpBridge.friendlyError(e),
                 )
             }
         }

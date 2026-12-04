@@ -51,14 +51,26 @@ def _thumbnail(entry):
 
 def _summary(entry):
     """One search-result row, in the shape YtDlpBridge.parseVideo reads."""
+    vid = entry.get("id") or ""
+    webpage_url = entry.get("webpage_url") or ""
+    if not webpage_url:
+        # Flat extraction (the search-page fallback) gives no
+        # webpage_url: rebuild it from the entry's own URL, or from the
+        # 11-char video id. Without this the row has a blank link and
+        # tapping it can never resolve.
+        raw_url = entry.get("url") or ""
+        if raw_url.startswith("http"):
+            webpage_url = raw_url
+        elif len(vid) == 11:
+            webpage_url = "https://www.youtube.com/watch?v=%s" % vid
     return {
-        "id": entry.get("id") or "",
+        "id": vid,
         "title": entry.get("title") or "Untitled video",
         "uploader": entry.get("uploader") or entry.get("channel") or "",
         "view_count": entry.get("view_count"),
         "duration": entry.get("duration") or 0,
         "thumbnail": _thumbnail(entry),
-        "webpage_url": entry.get("webpage_url") or "",
+        "webpage_url": webpage_url,
         "upload_date_label": _upload_date_label(entry.get("upload_date")),
     }
 
@@ -121,18 +133,77 @@ def _extract(ydl, query_or_url):
     raise last_error
 
 
+def _search_page_url(query):
+    """Direct YouTube search-results page for ``query``.
+
+    On-device the ``ytsearch`` API path can fail with a DNS error
+    ("[Errno 7] No address associated with hostname") while the plain
+    www.youtube.com host still resolves — a pasted video link resolves
+    fine on the same phone, so this page URL is the fallback host that
+    is proven to work there. yt-dlp reads the same entries out of it.
+    """
+    import urllib.parse
+
+    return "https://www.youtube.com/results?search_query=%s" % urllib.parse.quote_plus(query)
+
+
+def _is_video(entry):
+    """True for a video entry. The search page also returns channel and
+    playlist rows (24-char UC… ids, PL… ids) — showing one as a video
+    would open a channel page instead of playing, so those are dropped.
+    YouTube video ids are always 11 characters."""
+    vid = entry.get("id") or ""
+    if len(vid) == 11:
+        return True
+    url = entry.get("webpage_url") or entry.get("url") or ""
+    return "watch?v=" in url
+
+
 def search_json(query):
-    """YouTube search for ``query`` — up to 10 results, JSON array."""
+    """YouTube search for ``query`` — up to 10 results, JSON array.
+
+    Tries the yt-dlp search API first, then the plain search-results
+    page (same host as a video page, which resolves on device even
+    when the API host does not). The page fallback uses flat
+    extraction — entries only, no per-video info fetch — so it stays
+    fast. Raises a SHORT error — the UI shows a friendly message +
+    Retry, never a raw traceback.
+    """
     query = (query or "").strip()
     if not query:
         return "[]"
     with yt_dlp.YoutubeDL(_ydl_opts()) as ydl:
         try:
             info = _extract(ydl, "ytsearch10:%s" % query)
-        except Exception as exc:  # surfaced to the UI as "Search failed"
-            raise RuntimeError("Search failed: %s" % exc)
+        except Exception:
+            flat_opts = dict(_ydl_opts())
+            flat_opts["extract_flat"] = True
+            with yt_dlp.YoutubeDL(flat_opts) as flat_ydl:
+                try:
+                    info = _extract(flat_ydl, _search_page_url(query))
+                except Exception:
+                    raise RuntimeError("Search failed")
     entries = (info or {}).get("entries") or []
-    return json.dumps([_summary(e) for e in entries if e])
+    return json.dumps([_summary(e) for e in entries if e and _is_video(e)])
+
+
+def trending_json():
+    """YouTube's real Trending feed — up to 20 videos, JSON array.
+
+    This is what the Home grid shows on launch. Same host as a video
+    page, so it works wherever resolving works. Falls back to a
+    generic trending search if the feed page itself fails.
+    """
+    with yt_dlp.YoutubeDL(_ydl_opts()) as ydl:
+        try:
+            info = _extract(ydl, "https://www.youtube.com/feed/trending")
+        except Exception:
+            try:
+                info = _extract(ydl, "ytsearch20:trending")
+            except Exception:
+                raise RuntimeError("Could not load trending videos")
+    entries = (info or {}).get("entries") or []
+    return json.dumps([_summary(e) for e in entries if e and _is_video(e)])
 
 
 def resolve_json(url, cookies=None):
@@ -143,8 +214,10 @@ def resolve_json(url, cookies=None):
     with yt_dlp.YoutubeDL(_ydl_opts(cookies)) as ydl:
         try:
             info = _extract(ydl, url)
-        except Exception as exc:
-            raise RuntimeError("Could not open this video: %s" % exc)
+        except Exception:
+            # Short error only — the UI shows a friendly message + Retry,
+            # never the raw yt-dlp traceback.
+            raise RuntimeError("Could not open this video")
     if not info:
         raise RuntimeError("Could not open this video")
     # A playlist URL resolves to its first video — the player/download

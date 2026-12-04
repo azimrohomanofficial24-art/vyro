@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,13 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -45,8 +42,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.supaspeed.pro.ui.browser.SUPPORTED_SITES
 import com.supaspeed.pro.ui.components.AudioFormat
 import com.supaspeed.pro.ui.components.EmptyState
+import com.supaspeed.pro.ui.components.ErrorState
 import com.supaspeed.pro.ui.components.LoadingState
 import com.supaspeed.pro.ui.components.SectionHeader
+import com.supaspeed.pro.ui.components.SiteBrandIcon
 import com.supaspeed.pro.ui.components.SupaspeedSearchBar
 import com.supaspeed.pro.ui.components.VideoCard
 import com.supaspeed.pro.ui.components.VideoItem
@@ -130,7 +129,11 @@ fun ExploreScreen(
 
         when {
             state.isLoading -> LoadingState("Searching…")
-            state.error != null -> EmptyState("Search failed", state.error ?: "")
+            state.error != null -> ErrorState(
+                "Search didn't work",
+                state.error ?: "",
+                onRetry = { viewModel.retry() },
+            )
             state.hasSearched && state.videos.isEmpty() ->
                 EmptyState("No results", "Try a different search or check the link and try again.")
             state.hasSearched -> {
@@ -189,19 +192,11 @@ fun ExploreScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier.clickable { onOpenSite(site.url) },
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(56.dp)
-                                            .background(VyroSurface, CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            site.name.take(1),
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = VyroRed,
-                                        )
-                                    }
+                                    // Real brand tile, drawn locally — the
+                                    // old letter-in-a-dark-circle was all
+                                    // the user ever saw, because the
+                                    // favicon fetch never completed.
+                                    SiteBrandIcon(site.name, size = 56.dp)
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         site.name,

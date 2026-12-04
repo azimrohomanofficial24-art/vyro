@@ -80,21 +80,17 @@ import java.io.File
  * Profile), splash + first-run onboarding, all secondary screens, the
  * player, and the All-files-access prompt.
  *
- * BUG 6 (bottom nav did not navigate) — root cause, verified against the
- * shipped APK (app-debug.apk, built 2026-12-04 09:01 UTC): the old tab
- * handler WAS wired — decompiling the APK shows its onClick did call
- * NavController.navigate(tab.route) — but it navigated with a hard-coded
- * popUpTo("home") string plus launchSingleTop + restoreState, and it
- * derived the selected tab from a single
- * currentBackStackEntry.destination.route. With that combination a tap on
- * a tab whose entry already exists in the saved back stack is swallowed:
- * popUpTo("home") first pops the current tab, then launchSingleTop /
- * restoreState restores the saved entry instead of switching to a fresh
- * destination, so the tap visibly did nothing. The fix below uses the
- * canonical pattern: selected state from the destination hierarchy, and
- * an explicit guard that never re-navigates to the tab already on screen
- * (a navigate() to the current top entry is a no-op by definition, and
- * was the swallowed tap).
+ * BOTTOM NAV — why it is written this plainly: the previous handler
+ * navigated with popUpTo("home") { saveState = true } +
+ * launchSingleTop + restoreState, and on the user's phone (run #23)
+ * taps on the tabs visibly did nothing. The saveState/restoreState
+ * dance can restore a saved back-stack entry instead of switching to
+ * the tapped tab, and the guard read the destination from a captured
+ * composition value. The handler below reads the current route straight
+ * from the NavController at tap time, never re-navigates to the tab
+ * already on screen, and uses a plain popUpTo("home") + launchSingleTop
+ * with no state save/restore — there is nothing left that can swallow
+ * the tap or restore a stale destination.
  *
  * BUG 3 (permission prompt) — the old code asked once via a system
  * AlertDialog and recorded asked_all_files=true even on dismiss, so the
@@ -249,12 +245,8 @@ private fun MainNavHost(
             // Only act once a tab is on screen (not during splash).
             if (currentDestination?.hierarchy?.any { it.route in BOTTOM_TABS.map { t -> t.route } } == true) {
                 navController.navigate("downloads") {
-                    // "home" is the tab-stack root (splash is popped on
-                    // launch, so the graph start destination is not in
-                    // the stack and must not be the popUpTo target).
-                    popUpTo("home") { saveState = true }
+                    popUpTo("home")
                     launchSingleTop = true
-                    restoreState = true
                 }
                 openTabFlow.value = null
             }
@@ -300,8 +292,9 @@ private fun MainNavHost(
                 info.bestStreamUrl() ?: error("No playable stream found for this video")
             }.onSuccess { streamUrl ->
                 navController.navigate(playerRoute(streamUrl, video.title, video.id))
-            }.onFailure { e ->
-                toast(e.message ?: "Could not play this video")
+            }.onFailure {
+                // Friendly line only — never a raw engine error in a toast.
+                toast("Could not play this video")
             }
         }
     }
@@ -333,13 +326,15 @@ private fun MainNavHost(
     }
 
     fun navigateTab(tab: BottomTab) {
-        // Tapping the tab already on screen is a no-op — never re-navigate
-        // to it (the old handler's swallowed-tap symptom).
-        if (currentDestination?.hierarchy?.any { it.route == tab.route } == true) return
+        // Read the route straight from the NavController at tap time
+        // (never a captured composition value), no-op on the tab already
+        // on screen, and navigate with a plain popUpTo("home") +
+        // launchSingleTop — no saveState/restoreState, which could
+        // restore a stale entry instead of switching tabs.
+        if (navController.currentDestination?.route == tab.route) return
         navController.navigate(tab.route) {
-            popUpTo("home") { saveState = true }
+            popUpTo("home")
             launchSingleTop = true
-            restoreState = true
         }
     }
 
@@ -417,9 +412,8 @@ private fun MainNavHost(
                     onOpenNotifications = { navController.navigate("notifications") },
                     onOpenProfile = {
                         navController.navigate("profile") {
-                            popUpTo("home") { saveState = true }
+                            popUpTo("home")
                             launchSingleTop = true
-                            restoreState = true
                         }
                     },
                     onDownloadEnqueue = { video, format, quality, audioMode ->
@@ -472,8 +466,8 @@ private fun MainNavHost(
                                     thumbnailUrl = info.thumbnailUrl,
                                     videoUrl = url,
                                 )
-                            }.onFailure { e ->
-                                toast(e.message ?: "Could not read this link")
+                            }.onFailure {
+                                toast("Could not read this link")
                             }
                         }
                     },
