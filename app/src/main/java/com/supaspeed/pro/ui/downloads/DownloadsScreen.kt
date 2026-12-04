@@ -2,6 +2,8 @@ package com.supaspeed.pro.ui.downloads
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -102,6 +105,7 @@ import java.io.File
 fun DownloadsScreen(
     onPlay: (filePath: String, title: String, videoId: String) -> Unit,
     onOpenWatchLater: () -> Unit = {},
+    onGrantStorageAccess: () -> Unit = {},
     viewModel: DownloadsViewModel = run {
         val ctx = LocalContext.current
         val queue = remember { com.supaspeed.pro.data.download.EngineDownloadQueue(ctx.applicationContext) }
@@ -132,6 +136,32 @@ fun DownloadsScreen(
             color = VyroText,
         )
         Spacer(Modifier.height(12.dp))
+        // Storage permission banner: without All-files access, downloads
+        // land in the app's own folder, where no gallery or file manager
+        // can see them. This is the permission the user asked about —
+        // it has to be findable right here, not only in Settings.
+        if (!Environment.isExternalStorageManager()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = VyroSurface),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, VyroRed),
+                modifier = Modifier.fillMaxWidth().clickable { onGrantStorageAccess() },
+            ) {
+                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Folder, contentDescription = null, tint = VyroRed)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Storage permission needed", style = MaterialTheme.typography.titleSmall, color = VyroText)
+                        Text(
+                            "Videos are saving inside the app folder and won't appear in your Gallery. Tap to grant storage access.",
+                            style = MaterialTheme.typography.bodySmall, color = VyroMuted,
+                        )
+                    }
+                    Text("Grant", style = MaterialTheme.typography.titleSmall, color = VyroRed)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
         Card(
             colors = CardDefaults.cardColors(containerColor = VyroSurface),
             shape = RoundedCornerShape(16.dp),

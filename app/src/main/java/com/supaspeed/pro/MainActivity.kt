@@ -481,6 +481,9 @@ private fun MainNavHost(
                         navController.navigate(playerRoute(uri, title, videoId))
                     },
                     onOpenWatchLater = { navController.navigate("watch_later") },
+                    onGrantStorageAccess = {
+                        onOpenAllFilesSettings(allFilesSettingsIntent(context))
+                    },
                 )
             }
             composable("library") {
@@ -590,10 +593,10 @@ private fun MainNavHost(
     // download start until access is actually granted.
     if (showAllFilesPrompt) {
         VyroConfirmSheet(
-            title = "Save downloads to Downloads/VYRO?",
-            body = "To save videos in the public Downloads folder so any file " +
-                "manager or gallery can see them, grant \"All files access\". " +
-                "Otherwise downloads are saved inside the app's own folder.",
+            title = "Storage permission",
+            body = "To save videos in the public Downloads/VYRO folder so they " +
+                "appear in your Gallery and any file manager, grant \"All files access\". " +
+                "Without it, videos are saved inside the app's own folder and won't show in your Gallery.",
             confirmText = "Grant access",
             dismissText = "Use app folder",
             onConfirm = {
