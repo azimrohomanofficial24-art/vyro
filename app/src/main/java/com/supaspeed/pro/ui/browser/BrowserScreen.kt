@@ -136,7 +136,7 @@ fun BrowserScreen(
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()
     val settingsRepo = remember { SettingsRepository(context.applicationContext) }
-    val settings by settingsRepo.settings.collectAsState(initial = null)
+    val appSettings by settingsRepo.settings.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var addressText by remember { mutableStateOf("") }
     var showWebView by remember { mutableStateOf(false) }
@@ -154,8 +154,8 @@ fun BrowserScreen(
     // (created once in the AndroidView factory) always reads the current
     // value when it intercepts a request.
     var dnsProtection by remember { mutableStateOf(true) }
-    LaunchedEffect(settings?.dnsProtectionEnabled) {
-        settings?.dnsProtectionEnabled?.let { dnsProtection = it }
+    LaunchedEffect(appSettings?.dnsProtectionEnabled) {
+        appSettings?.dnsProtectionEnabled?.let { dnsProtection = it }
     }
     // Pulsing logo while a page loads (smooth loading animation).
     val logoAlpha by rememberInfiniteTransition(label = "browserLoading").animateFloat(
