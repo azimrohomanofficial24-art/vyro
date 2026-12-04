@@ -150,8 +150,9 @@ class HomeViewModel(
                     )
                 }
             }.onSuccess { results ->
-                _uiState.value = _uiState.value.copy(isLoading = false, videos = results)
-                runCatching { saveTrendingCache(results) }
+                val unique = results.distinctBy { it.videoUrl }
+                _uiState.value = _uiState.value.copy(isLoading = false, videos = unique)
+                runCatching { saveTrendingCache(unique) }
             }.onFailure { e ->
                 // No cache: show the friendly error. With cache: keep
                 // the cached grid, silently — a failed refresh must not
@@ -202,7 +203,7 @@ class HomeViewModel(
                     }
                 }
             }.onSuccess { results ->
-                _uiState.value = _uiState.value.copy(isLoading = false, videos = results)
+                _uiState.value = _uiState.value.copy(isLoading = false, videos = results.distinctBy { it.videoUrl })
             }.onFailure { e ->
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,

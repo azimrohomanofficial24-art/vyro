@@ -264,15 +264,12 @@ private fun MainNavHost(
         }
     }
 
-    // Warm up the Python engine while the app starts (ROUND 10):
-    // starting Chaquopy costs seconds, and the first trending/search
-    // call used to pay that cost on top of the network wait — part of
-    // the "1G network" feeling. Warming it here overlaps the splash.
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            runCatching { YtDlpBridge.ensurePythonStarted() }
-        }
-    }
+    // ROUND 11 — Python warm-up REMOVED: starting Chaquopy during the
+    // splash was the one new native call at launch since the last
+    // working build, and the app began closing on launch after it.
+    // Python now starts lazily on first use again, exactly like the
+    // working build #30. (The crash log in SupaspeedApp will prove
+    // the real cause if it still closes.)
 
     // First-run prompt for All files access: without it downloads land in
     // the app-specific folder instead of public Downloads/VYRO. No
