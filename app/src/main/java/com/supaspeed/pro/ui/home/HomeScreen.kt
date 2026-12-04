@@ -119,7 +119,20 @@ fun HomeScreen(
     // Video ids currently in the merge/render phase (ROUND 10): their
     // card shows the SAME red line sweeping again under "Rendering…".
     mergingVideos: Set<String> = emptySet(),
-    viewModel: HomeViewModel = viewModel(),
+    // ROUND 12 — explicit factory (the pattern every other screen in
+    // the app uses): HomeViewModel is the app's only AndroidViewModel
+    // and the bare viewModel() call is the one unproven thing on the
+    // launch path since the app began closing on launch. Building it
+    // here with the Application, exactly like DownloadsScreen does,
+    // removes all doubt about the default factory.
+    viewModel: HomeViewModel = run {
+        val ctx = LocalContext.current
+        viewModel(factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                HomeViewModel(ctx.applicationContext as android.app.Application) as T
+        })
+    },
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
