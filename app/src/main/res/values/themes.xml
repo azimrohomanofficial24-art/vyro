@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose-only app: the XML theme only styles the Activity window
+         (status/navigation bars). Colours live in ui/theme/Color.kt.
+         AppCompat parent: the Material3 *Views* theme comes from
+         com.google.android.material, which this app does not use. -->
+    <style name="Theme.SupaspeedPro" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">@color/supaspeed_pink</item>
+        <item name="colorAccent">@color/supaspeed_purple</item>
+        <item name="android:colorBackground">@color/supaspeed_background</item>
+        <item name="android:statusBarColor">@color/supaspeed_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/white</item>
+    </style>
+</resources>
