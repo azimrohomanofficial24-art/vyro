@@ -17,10 +17,10 @@ android {
         versionCode = 2
         versionName = "1.2.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Chaquopy (embedded Python) requires explicit ABIs.
-        ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-        }
+        // ROUND 10 — the ndk abiFilters block was removed: it conflicts
+        // with the splits block below (Gradle: "abiFilters cannot be
+        // present when splits abi filters are set"). The splits block
+        // already restricts the build to arm64-v8a.
         vectorDrawables {
             useSupportLibrary = true
         }
