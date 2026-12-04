@@ -191,17 +191,34 @@ def trending_json():
     """YouTube's real Trending feed — up to 20 videos, JSON array.
 
     This is what the Home grid shows on launch. Same host as a video
-    page, so it works wherever resolving works. Falls back to a
-    generic trending search if the feed page itself fails.
+    page, so it works wherever resolving works. Falls back, in order,
+    to a flat read of the feed page, then a generic trending search,
+    then a flat read of the plain search-results page — the page
+    fallback is the one proven to resolve on device when the ytsearch
+    API host fails DNS (\"[Errno 7] No address associated with
+    hostname\"), so the grid must not sit empty for that reason.
     """
+    flat_opts = dict(_ydl_opts())
+    flat_opts["extract_flat"] = True
+    attempts = [
+        (None, "https://www.youtube.com/feed/trending"),
+        (flat_opts, "https://www.youtube.com/feed/trending"),
+        (None, "ytsearch20:trending"),
+        (flat_opts, _search_page_url("trending")),
+    ]
+    info = None
     with yt_dlp.YoutubeDL(_ydl_opts()) as ydl:
-        try:
-            info = _extract(ydl, "https://www.youtube.com/feed/trending")
-        except Exception:
-            try:
-                info = _extract(ydl, "ytsearch20:trending")
-            except Exception:
-                raise RuntimeError("Could not load trending videos")
+        with yt_dlp.YoutubeDL(flat_opts) as flat_ydl:
+            for opts, target in attempts:
+                try:
+                    info = _extract(flat_ydl if opts is flat_opts else ydl, target)
+                    if (info or {}).get("entries"):
+                        break
+                    info = None
+                except Exception:
+                    info = None
+    if not info:
+        raise RuntimeError("Could not load trending videos")
     entries = (info or {}).get("entries") or []
     return json.dumps([_summary(e) for e in entries if e and _is_video(e)])
 

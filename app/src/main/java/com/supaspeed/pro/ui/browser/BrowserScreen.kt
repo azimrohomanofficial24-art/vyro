@@ -371,9 +371,9 @@ fun BrowserScreen(
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Image(
-                                painter = painterResource(R.drawable.vyro_logo),
+                                painter = painterResource(R.drawable.vyro_mark),
                                 contentDescription = "VYRO",
-                                modifier = Modifier.width(160.dp).height(48.dp).alpha(logoAlpha),
+                                modifier = Modifier.size(64.dp).alpha(logoAlpha),
                             )
                             Spacer(Modifier.height(20.dp))
                             CircularProgressIndicator(color = VyroRed)

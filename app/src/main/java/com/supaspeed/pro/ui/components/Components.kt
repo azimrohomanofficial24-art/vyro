@@ -356,9 +356,9 @@ fun LoadingState(message: String = "Loading…", modifier: Modifier = Modifier) 
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Image(
-            painter = painterResource(com.supaspeed.pro.R.drawable.vyro_logo),
+            painter = painterResource(com.supaspeed.pro.R.drawable.vyro_mark),
             contentDescription = "VYRO",
-            modifier = Modifier.width(120.dp).height(36.dp).alpha(logoAlpha),
+            modifier = Modifier.size(64.dp).alpha(logoAlpha),
         )
         Spacer(Modifier.height(16.dp))
         CircularProgressIndicator(color = VyroRed)

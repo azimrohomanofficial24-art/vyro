@@ -392,7 +392,9 @@ class DownloadRepository private constructor(context: Context) {
                 dao.updateAudioChunks(task.id, chunkJson(audioChunks))
                 val mergedTmp = File(task.filePath + MERGED_TMP_SUFFIX)
                 if (mergedTmp.exists()) mergedTmp.delete()
-                var merged = MediaMerger.mergeVideoAudio(videoPart, audioPart, mergedTmp)
+                var merged = MediaMerger.mergeVideoAudio(
+                    videoPart, audioPart, mergedTmp, finalFile.extension,
+                )
                 var outFile = finalFile
                 var outTmp = mergedTmp
                 if (merged is MediaMerger.Result.Failure &&
@@ -406,7 +408,9 @@ class DownloadRepository private constructor(context: Context) {
                     outFile = File(task.filePath.substringBeforeLast('.') + ".mkv")
                     outTmp = File(outFile.path + MERGED_TMP_SUFFIX)
                     if (outTmp.exists()) outTmp.delete()
-                    merged = MediaMerger.mergeVideoAudio(videoPart, audioPart, outTmp)
+                    merged = MediaMerger.mergeVideoAudio(
+                        videoPart, audioPart, outTmp, "mkv",
+                    )
                 }
                 when (merged) {
                     is MediaMerger.Result.Success -> {

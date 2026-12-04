@@ -136,11 +136,11 @@ fun HomeScreen(
         // Top bar: logo left, premium + bell right.
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(
-                painter = painterResource(R.drawable.vyro_logo),
+                painter = painterResource(R.drawable.vyro_mark),
                 contentDescription = "VYRO",
-                // Logo is a WIDE banner (120dp x 36dp, aspect 10:3). A square
-                // Modifier.size() squashes it — keep the aspect with width+height.
-                modifier = Modifier.width(96.dp).height(29.dp),
+                // Top-bar lockup: centred play mark + wordmark text. The
+                // wide banner left a big invisible gap between mark and text.
+                modifier = Modifier.size(28.dp),
             )
             Spacer(Modifier.width(8.dp))
             Text(

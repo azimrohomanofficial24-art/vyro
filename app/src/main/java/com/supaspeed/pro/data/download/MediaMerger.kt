@@ -32,8 +32,20 @@ object MediaMerger {
      * `-movflags +faststart` so the result plays while streaming).
      * [outputFile] is a temp file the caller renames to the final file on
      * success; it is overwritten if it already exists.
+     *
+     * [containerExt] is the container of the FINAL file (e.g. "mp4" or
+     * "mkv"). It must be passed explicitly: the temp output name ends in
+     * ".merged.tmp", so ffmpeg cannot guess the container from the file
+     * name — without an explicit `-f` it fails with "Unable to choose an
+     * output format". That was the real reason every video+audio merge
+     * failed on device (the .mkv retry failed the same way).
      */
-    suspend fun mergeVideoAudio(videoFile: File, audioFile: File, outputFile: File): Result {
+    suspend fun mergeVideoAudio(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        containerExt: String,
+    ): Result {
         if (!videoFile.exists() || videoFile.length() <= 0) {
             return Result.Failure("video file is missing")
         }
@@ -42,11 +54,20 @@ object MediaMerger {
         }
         outputFile.parentFile?.mkdirs()
         if (outputFile.exists()) outputFile.delete()
+        val format = when (containerExt.lowercase()) {
+            "mkv" -> "matroska"
+            "webm" -> "webm"
+            "mov" -> "mov"
+            else -> "mp4"
+        }
+        // -movflags +faststart is an MP4/MOV muxer option only; keep it
+        // out of matroska/webm merges.
+        val fastStart = if (format == "mp4" || format == "mov") " -movflags +faststart" else ""
         // Paths are double-quoted: titles keep their spaces (sanitize only
         // collapses whitespace) and may contain single quotes; double quotes
         // never appear in a sanitized file name.
         val command = "-i \"${videoFile.absolutePath}\" -i \"${audioFile.absolutePath}\" " +
-            "-map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -y \"${outputFile.absolutePath}\""
+            "-map 0:v:0 -map 1:a:0 -c copy$fastStart -f $format -y \"${outputFile.absolutePath}\""
         return execute(command)
     }
 
@@ -67,6 +88,12 @@ object MediaMerger {
                         ReturnCode.isCancel(rc) -> cont.resume(Result.Failure("merge cancelled"))
                         else -> {
                             val detail = finished.failStackTrace?.trim()?.takeLast(300).orEmpty()
+                            // Log the real ffmpeg error for diagnosis;
+                            // the UI only ever shows a short friendly line.
+                            android.util.Log.e(
+                                "MediaMerger",
+                                "merge failed rc=$rc cmd=$command err=$detail",
+                            )
                             cont.resume(Result.Failure("ffmpeg exited with code $rc. $detail".trim()))
                         }
                     }

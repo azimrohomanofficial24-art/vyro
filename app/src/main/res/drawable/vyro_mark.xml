@@ -1,0 +1,28 @@
+<!-- VYRO logo MARK only (red play shape), centred in a square viewport.
+     The wide vyro_logo banner keeps the mark on its LEFT third, so when the
+     banner is shown centred (Splash / About / loading) the play triangle
+     sits left of centre — that was the "logo position" complaint. Use this
+     mark wherever the logo is centred or paired with a Text wordmark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="72dp"
+    android:height="72dp"
+    android:viewportWidth="320"
+    android:viewportHeight="320">
+    <path
+        android:pathData="M32.5 40 Q32.5 15 59.5 30 L257.5 140 Q287.5 160 257.5 180 L59.5 290 Q32.5 305 32.5 280 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="32.5"
+                android:startY="40"
+                android:endX="287.5"
+                android:endY="180"
+                android:startColor="#FF2938"
+                android:endColor="#9D0010" />
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#080808"
+        android:pathData="M112.5 100 L212.5 160 L112.5 220 Z" />
+</vector>

@@ -41,11 +41,11 @@ fun AboutScreen() {
     ) {
         Spacer(Modifier.height(32.dp))
         Image(
-            painter = painterResource(R.drawable.vyro_logo),
+            painter = painterResource(R.drawable.vyro_mark),
             contentDescription = "VYRO",
-            // Logo is a WIDE banner (120dp x 36dp, aspect 10:3). A square
-            // Modifier.size() squashes it — keep the aspect with width+height.
-            modifier = Modifier.width(160.dp).height(48.dp),
+            // Centred mark (square): the wide banner keeps the play
+            // shape on its left third, so it sat left of centre here.
+            modifier = Modifier.size(72.dp),
         )
         Spacer(Modifier.height(16.dp))
         Text(
