@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vyro_red">#E50914</color>
+    <color name="vyro_red_glow">#F6121D</color>
+    <color name="vyro_deep_red">#831010</color>
+    <color name="vyro_background">#080808</color>
+    <color name="vyro_surface">#141414</color>
+    <color name="vyro_elevated">#202020</color>
+    <color name="vyro_border">#292929</color>
+    <color name="vyro_text">#FFFFFF</color>
+    <color name="vyro_muted">#A5A5A5</color>
+    <color name="vyro_success">#35C77A</color>
+    <color name="vyro_warning">#FFB547</color>
+    <color name="vyro_error">#FF4D4D</color>
+    <color name="supaspeed_pink">#E91E63</color>
+    <color name="supaspeed_purple">#873BFA</color>
+    <color name="supaspeed_background">#F7F5FF</color>
+    <color name="supaspeed_navy">#17142C</color>
+    <color name="supaspeed_text">#211B3B</color>
+    <color name="supaspeed_muted">#77728C</color>
+    <color name="supaspeed_lavender">#E9DFFF</color>
+    <color name="supaspeed_success">#20B981</color>
+    <color name="supaspeed_warning">#F5A623</color>
+    <color name="supaspeed_error">#E84B65</color>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+</resources>
