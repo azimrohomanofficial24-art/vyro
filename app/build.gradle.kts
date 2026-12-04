@@ -17,26 +17,18 @@ android {
         versionCode = 2
         versionName = "1.2.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // ROUND 10 — the ndk abiFilters block was removed: it conflicts
-        // with the splits block below (Gradle: "abiFilters cannot be
-        // present when splits abi filters are set"). The splits block
-        // already restricts the build to arm64-v8a.
+        // ROUND 10 — smaller APK, arm64-only: Chaquopy REQUIRES
+        // ndk.abiFilters to exist (build #33 failed without it), and
+        // Gradle forbids abiFilters together with an ABI split (build
+        // #32 failed with both). So no splits block: abiFilters alone
+        // already limits the packaged native libs to arm64-v8a, which
+        // is what made the APK big (Chaquopy shipped 4 ABIs +
+        // ffmpeg-kit 2). Nearly every modern phone is arm64-v8a.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
         vectorDrawables {
             useSupportLibrary = true
-        }
-    }
-
-    // ROUND 10 — smaller APK: one APK per ABI, arm64-v8a only. The old
-    // universal APK shipped native libraries for 4 ABIs (Chaquopy) + 2
-    // (ffmpeg-kit), which is most of the 67 MB. Nearly every modern
-    // phone is arm64-v8a, so the single arm64 APK is much smaller and
-    // still installs on his phone. The workflow uploads the arm64 APK.
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a")
-            isUniversalApk = false
         }
     }
 
