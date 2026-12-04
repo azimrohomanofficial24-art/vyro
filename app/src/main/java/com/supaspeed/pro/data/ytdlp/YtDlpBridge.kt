@@ -1,0 +1,136 @@
+package com.supaspeed.pro.data.ytdlp
+
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import com.supaspeed.pro.SupaspeedApp
+import com.supaspeed.pro.data.model.VideoFormatInfo
+import com.supaspeed.pro.data.model.VideoInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Bridge to yt-dlp, running as embedded Python (Chaquopy) inside the app —
+ * the same approach the original VidFlix used. All calls are blocking Python
+ * calls, so they run on [Dispatchers.IO].
+ *
+ * Only yt-dlp-supported sites are resolved. DRM / paywalled / OnlyFans links
+ * are not supported and surface as errors from yt-dlp itself.
+ */
+class YtDlpBridge {
+
+    companion object {
+        private val startMutex = Mutex()
+        private var pythonStarted = false
+
+        /** Starts the embedded Python runtime once, on first use. */
+        suspend fun ensurePythonStarted() {
+            if (pythonStarted) return
+            startMutex.withLock {
+                if (pythonStarted) return
+                withContext(Dispatchers.IO) {
+                    if (!Python.isStarted()) {
+                        Python.start(AndroidPlatform(SupaspeedApp.appContext))
+                    }
+                    pythonStarted = true
+                }
+            }
+        }
+    }
+
+    /** YouTube search. Returns up to 10 video summaries (no formats). */
+    suspend fun search(query: String): List<VideoInfo> = withContext(Dispatchers.IO) {
+        ensurePythonStarted()
+        val json = callJson("search_json", query)
+        val arr = JSONArray(json)
+        buildList {
+            for (i in 0 until arr.length()) {
+                parseVideo(arr.getJSONObject(i), emptyList()).let { add(it) }
+            }
+        }
+    }
+
+    /** Full metadata + direct formats for one video URL. Cookies (from the
+     *  in-app browser session) let signed-in content resolve. */
+    suspend fun resolveUrl(url: String, cookies: String? = null): VideoInfo =
+        withContext(Dispatchers.IO) {
+            ensurePythonStarted()
+            val json = callJson("resolve_json", url, cookies)
+            val obj = JSONObject(json)
+            val formats = obj.optJSONArray("formats")?.let { parseFormats(it) } ?: emptyList()
+            parseVideo(obj, formats)
+        }
+
+    /** Same as [resolveUrl]; kept as a separate name for the engine. */
+    suspend fun extractFormats(url: String, cookies: String? = null): VideoInfo =
+        resolveUrl(url, cookies)
+
+    suspend fun ytDlpVersion(): String = withContext(Dispatchers.IO) {
+        ensurePythonStarted()
+        runCatching { callText("version") }.getOrDefault("unknown")
+    }
+
+    private fun callJson(method: String, vararg args: Any?): String {
+        val py = Python.getInstance()
+        val module = py.getModule("ytdlp_bridge")
+        val result = module.callAttr(method, *args)
+            ?: throw IllegalStateException("yt-dlp returned nothing for $method")
+        return result.toString()
+    }
+
+    private fun callText(method: String, vararg args: Any?): String = callJson(method, *args)
+
+    private fun parseVideo(obj: JSONObject, formats: List<VideoFormatInfo>): VideoInfo {
+        val thumb = obj.optString("thumbnail", "")
+        return VideoInfo(
+            id = obj.optString("id", obj.optString("webpage_url", "")),
+            title = obj.optString("title", "Untitled video"),
+            uploader = obj.optString("uploader", ""),
+            viewCount = if (obj.isNull("view_count")) null else obj.optLong("view_count"),
+            durationSec = obj.optLong("duration", 0),
+            thumbnailUrl = thumb,
+            webpageUrl = obj.optString("webpage_url", ""),
+            uploadDateLabel = obj.optString("upload_date_label", ""),
+            formats = formats,
+        )
+    }
+
+    private fun parseFormats(arr: JSONArray): List<VideoFormatInfo> {
+        val out = ArrayList<VideoFormatInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val f = arr.getJSONObject(i)
+            val url = f.optString("url", "")
+            if (url.isBlank()) continue
+            out.add(
+                VideoFormatInfo(
+                    formatId = f.optString("format_id", ""),
+                    label = buildLabel(f),
+                    ext = f.optString("ext", ""),
+                    height = f.optInt("height", 0),
+                    width = f.optInt("width", 0),
+                    fileSize = f.optLong("filesize", -1),
+                    url = url,
+                    isAudioOnly = f.optBoolean("is_audio_only", false),
+                    audioBitrate = f.optInt("abr", 0),
+                    vcodec = f.optString("vcodec", ""),
+                    acodec = f.optString("acodec", ""),
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun buildLabel(f: JSONObject): String {
+        val height = f.optInt("height", 0)
+        val ext = f.optString("ext", "")
+        val abr = f.optInt("abr", 0)
+        return when {
+            height > 0 -> "${height}p $ext".trim()
+            abr > 0 -> "$abr kbps $ext".trim()
+            else -> ext
+        }
+    }
+}
