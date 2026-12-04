@@ -86,6 +86,7 @@ import com.supaspeed.pro.R
 import com.supaspeed.pro.player.PlayerManager
 import com.supaspeed.pro.ui.components.formatDuration
 import com.supaspeed.pro.ui.theme.VyroBackground
+import com.supaspeed.pro.ui.theme.VyroError
 import com.supaspeed.pro.ui.theme.VyroMuted
 import com.supaspeed.pro.ui.theme.VyroRed
 import com.supaspeed.pro.ui.theme.VyroSurface
@@ -812,7 +813,7 @@ fun PlayerScreen(
         if (state.error != null) {
             Box(
                 modifier = Modifier.align(Alignment.TopCenter).padding(16.dp)
-                    .background(Color(0xFFE84B65), RoundedCornerShape(8.dp))
+                    .background(VyroError, RoundedCornerShape(8.dp))
                     .padding(12.dp),
             ) {
                 Text(state.error ?: "Playback error", color = VyroText)

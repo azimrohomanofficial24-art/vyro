@@ -1,5 +1,11 @@
 package com.supaspeed.pro.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,11 +43,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -300,12 +309,30 @@ fun EmptyState(title: String, message: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun LoadingState(message: String = "Loading…", modifier: Modifier = Modifier) {
+    // Premium loading, used everywhere (Home / Explore / Details):
+    // a gently pulsing VYRO logo above the red spinner. Short and
+    // consistent — the same animation on every screen.
+    val logoAlpha by rememberInfiniteTransition(label = "loadingLogo").animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "logoAlpha",
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Image(
+            painter = painterResource(com.supaspeed.pro.R.drawable.vyro_logo),
+            contentDescription = "VYRO",
+            modifier = Modifier.width(120.dp).height(36.dp).alpha(logoAlpha),
+        )
+        Spacer(Modifier.height(16.dp))
         CircularProgressIndicator(color = VyroRed)
         Spacer(Modifier.height(12.dp))
         Text(message, style = MaterialTheme.typography.bodyMedium, color = VyroMuted)

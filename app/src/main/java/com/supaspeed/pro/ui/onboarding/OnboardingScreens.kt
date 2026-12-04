@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
@@ -67,7 +68,9 @@ fun SplashScreen(onFinished: () -> Unit) {
             Image(
                 painter = painterResource(R.drawable.vyro_logo),
                 contentDescription = "VYRO",
-                modifier = Modifier.size(120.dp),
+                // Logo is a WIDE banner (120dp x 36dp, aspect 10:3). A square
+                // Modifier.size() squashes it — keep the aspect with width+height.
+                modifier = Modifier.width(200.dp).height(60.dp),
             )
             Spacer(Modifier.height(16.dp))
             Text(

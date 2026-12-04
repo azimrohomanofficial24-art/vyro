@@ -99,7 +99,7 @@ object DownloadNotifier {
             .setOngoing(true)
             .setShowWhen(false)
             .setContentIntent(openDownloadsIntent(context))
-            .setColor(0xFFE91E63.toInt())
+            .setColor(0xFFE50914.toInt()  // VyroRed — brand red, not pink)
             .build()
     }
 
@@ -111,7 +111,7 @@ object DownloadNotifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(task.title))
             .setAutoCancel(true)
             .setContentIntent(openDownloadsIntent(context))
-            .setColor(0xFFE91E63.toInt())
+            .setColor(0xFFE50914.toInt()  // VyroRed — brand red, not pink)
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(
@@ -129,7 +129,7 @@ object DownloadNotifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText("${task.title} — $reason"))
             .setAutoCancel(true)
             .setContentIntent(openDownloadsIntent(context))
-            .setColor(0xFFE84B65.toInt())
+            .setColor(0xFFFF4D4D.toInt()  // VyroError)
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(

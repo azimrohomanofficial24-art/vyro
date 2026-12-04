@@ -42,6 +42,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.supaspeed.pro.data.download.DownloadRepository
+import com.supaspeed.pro.data.download.DownloadStatus
 import com.supaspeed.pro.data.ytdlp.YtDlpBridge
 import com.supaspeed.pro.settings.SettingsRepository
 import com.supaspeed.pro.ui.browser.BrowserScreen
@@ -209,6 +210,18 @@ private fun MainNavHost(
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
     val repository = remember { DownloadRepository.get(context.applicationContext) }
+    // Real download progress for Home's grid cards: video id -> 0f..1f,
+    // from the Room task flow. Only active (queued / downloading / paused)
+    // tasks appear; finished or failed ones drop out, so the grid spinner
+    // and red progress line stop when the download ends.
+    val tasks by repository.tasks.collectAsState()
+    val downloadingProgress = remember(tasks) {
+        tasks.filter {
+            it.statusEnum == DownloadStatus.QUEUED ||
+                it.statusEnum == DownloadStatus.DOWNLOADING ||
+                it.statusEnum == DownloadStatus.PAUSED
+        }.associate { it.videoId to it.progress }
+    }
     val bridge = remember { YtDlpBridge() }
     var browserStartUrl by remember { mutableStateOf<String?>(null) }
     var showAllFilesPrompt by remember { mutableStateOf(false) }
@@ -417,6 +430,7 @@ private fun MainNavHost(
                             audioMode,
                         )
                     },
+                    downloadingProgress = downloadingProgress,
                 )
             }
             composable("explore") {

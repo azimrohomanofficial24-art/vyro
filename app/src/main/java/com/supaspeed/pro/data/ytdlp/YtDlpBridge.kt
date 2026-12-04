@@ -44,7 +44,7 @@ class YtDlpBridge {
     /** YouTube search. Returns up to 10 video summaries (no formats). */
     suspend fun search(query: String): List<VideoInfo> = withContext(Dispatchers.IO) {
         ensurePythonStarted()
-        val json = callJson("search_json", query)
+        val json = callJsonWithRetry("search_json", query)
         val arr = JSONArray(json)
         buildList {
             for (i in 0 until arr.length()) {
@@ -58,7 +58,7 @@ class YtDlpBridge {
     suspend fun resolveUrl(url: String, cookies: String? = null): VideoInfo =
         withContext(Dispatchers.IO) {
             ensurePythonStarted()
-            val json = callJson("resolve_json", url, cookies)
+            val json = callJsonWithRetry("resolve_json", url, cookies)
             val obj = JSONObject(json)
             val formats = obj.optJSONArray("formats")?.let { parseFormats(it) } ?: emptyList()
             parseVideo(obj, formats)
@@ -79,6 +79,17 @@ class YtDlpBridge {
         val result = module.callAttr(method, *args)
             ?: throw IllegalStateException("yt-dlp returned nothing for $method")
         return result.toString()
+    }
+
+    /**
+     * Strong engine: one retry on a failed Python call. A single transient
+     * failure (Python start race, network hiccup) must not kill a search
+     * or a resolve — the Python side retries once too.
+     */
+    private fun callJsonWithRetry(method: String, vararg args: Any?): String {
+        return runCatching { callJson(method, *args) }.getOrElse {
+            callJson(method, *args)
+        }
     }
 
     private fun callText(method: String, vararg args: Any?): String = callJson(method, *args)

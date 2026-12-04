@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,9 +37,11 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -99,6 +102,10 @@ fun HomeScreen(
     onDownloadRequested: (VideoItem) -> Unit = {},
     onDownloadEnqueue: (VideoItem, AudioFormat, VideoQualityOption, Boolean) -> Unit =
         { video, _, _, _ -> onDownloadRequested(video) },
+    // Real download progress, video id -> 0f..1f, from the Room task flow
+    // in MainActivity. A video in this map is downloading right now: its
+    // grid card shows an animated spinner + a long red progress line.
+    downloadingProgress: Map<String, Float> = emptyMap(),
     viewModel: HomeViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -125,7 +132,9 @@ fun HomeScreen(
             Image(
                 painter = painterResource(R.drawable.vyro_logo),
                 contentDescription = "VYRO",
-                modifier = Modifier.size(32.dp),
+                // Logo is a WIDE banner (120dp x 36dp, aspect 10:3). A square
+                // Modifier.size() squashes it — keep the aspect with width+height.
+                modifier = Modifier.width(96.dp).height(29.dp),
             )
             Spacer(Modifier.width(8.dp))
             Text(
@@ -286,6 +295,7 @@ fun HomeScreen(
                                         color = Color.White.copy(alpha = 0.85f),
                                     )
                                 }
+                                val heroProgress = downloadingProgress[hero.id]
                                 IconButton(
                                     onClick = { selectedVideo = hero },
                                     modifier = Modifier
@@ -296,11 +306,32 @@ fun HomeScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .background(VyroRed, CircleShape),
+                                            .background(VyroRed, CircleShape)
+                                            .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Filled.Download, contentDescription = "Download", tint = Color.White)
+                                        if (heroProgress != null) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        } else {
+                                            Icon(Icons.Filled.Download, contentDescription = "Download", tint = Color.White)
+                                        }
                                     }
+                                }
+                                // Long red progress line while this video downloads.
+                                if (heroProgress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { heroProgress.coerceIn(0f, 1f) },
+                                        color = VyroRed,
+                                        trackColor = Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .height(4.dp),
+                                    )
                                 }
                             }
                         }
@@ -325,7 +356,8 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(((rest.size + 1) / 2 * 220).dp),
+                                    // Card height: 144dp thumbnail + ~88dp title/meta.
+                                    .height(((rest.size + 1) / 2 * 232).dp),
                                 userScrollEnabled = false,
                             ) {
                                 items(rest, key = { it.id }) { video ->
@@ -333,6 +365,7 @@ fun HomeScreen(
                                         video = video,
                                         onClick = { onOpenDetails(video) },
                                         onDownloadClick = { selectedVideo = video },
+                                        downloadProgress = downloadingProgress[video.id],
                                     )
                                 }
                             }
@@ -367,6 +400,9 @@ private fun TrendingGridCard(
     video: VideoItem,
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    // Non-null while this video downloads: animated spinner in the
+    // download icon + a long red progress line under the thumbnail.
+    downloadProgress: Float? = null,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = VyroSurface),
@@ -377,7 +413,7 @@ private fun TrendingGridCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(110.dp)
+                    .height(144.dp)
                     .background(VyroElevated),
             ) {
                 AsyncImage(
@@ -408,11 +444,32 @@ private fun TrendingGridCard(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .background(VyroRed, CircleShape),
+                            .background(VyroRed, CircleShape)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = "Download", tint = Color.White, modifier = Modifier.size(18.dp))
+                        if (downloadProgress != null) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(Icons.Filled.Download, contentDescription = "Download", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
                     }
+                }
+                // Long red line moving forward while downloading.
+                if (downloadProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0f, 1f) },
+                        color = VyroRed,
+                        trackColor = Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(4.dp),
+                    )
                 }
             }
             Column(Modifier.padding(10.dp)) {
