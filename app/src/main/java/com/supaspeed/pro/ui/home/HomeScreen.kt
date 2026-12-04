@@ -75,6 +75,7 @@ import com.supaspeed.pro.ui.components.LoadingState
 import com.supaspeed.pro.ui.components.SectionHeader
 import com.supaspeed.pro.ui.components.SupaspeedSearchBar
 import com.supaspeed.pro.ui.components.VideoCard
+import com.supaspeed.pro.ui.components.VideoGridSkeleton
 import com.supaspeed.pro.ui.components.VideoItem
 import com.supaspeed.pro.ui.components.VideoQualityOption
 import com.supaspeed.pro.ui.components.formatDuration
