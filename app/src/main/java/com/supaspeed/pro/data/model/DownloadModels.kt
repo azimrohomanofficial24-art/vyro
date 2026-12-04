@@ -62,6 +62,20 @@ data class VideoInfo(
         return byExt.maxByOrNull { it.height * 1_000_000L + it.fileSize.coerceAtLeast(0) }
     }
 
+    /** Best COMBINED (audio+video in one stream) format at or below
+     *  [maxHeight] — e.g. itag 22 (720p mp4). ROUND 10: playback prefers
+     *  this, because a single combined stream plays smoothly with sound
+     *  and no second stream to buffer; the merged video+audio plan is
+     *  only the fallback for higher quality. Null when no combined
+     *  stream exists at or below [maxHeight]. */
+    fun bestCombinedFormat(maxHeight: Int = 720): VideoFormatInfo? {
+        val combined = formats.filter {
+            !it.isAudioOnly && !it.isVideoOnly && it.url.isNotBlank() && it.height in 1..maxHeight
+        }
+        if (combined.isEmpty()) return null
+        return combined.maxByOrNull { it.height * 1_000_000L + it.fileSize.coerceAtLeast(0) }
+    }
+
     /** Best audio-only stream, preferring [preferExt] (m4a/opus/webm). */
     fun bestAudioFormat(preferExt: String? = null): VideoFormatInfo? {
         val audio = formats.filter { it.isAudioOnly && it.url.isNotBlank() }

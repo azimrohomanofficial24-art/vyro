@@ -15,7 +15,11 @@ import kotlinx.coroutines.flow.Flow
 
 /** Download states persisted in Room. */
 enum class DownloadStatus {
-    QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED, CANCELLED
+    QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED, CANCELLED,
+    // MERGING (ROUND 10): video+audio streams are done downloading and
+    // are being joined into one file. Kept distinct from DOWNLOADING
+    // so the UI can show the render phase as its own step.
+    MERGING
 }
 
 /**

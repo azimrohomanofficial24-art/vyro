@@ -153,7 +153,7 @@ fun DownloadsScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Storage permission needed", style = MaterialTheme.typography.titleSmall, color = VyroText)
                         Text(
-                            "Videos are saving inside the app folder and won't appear in your Gallery. Tap to grant storage access.",
+                            "Videos are saving inside the app folder and won't appear in your Gallery. Tap Grant, then turn ON \"Allow access to all files\" on the settings page that opens.",
                             style = MaterialTheme.typography.bodySmall, color = VyroMuted,
                         )
                     }

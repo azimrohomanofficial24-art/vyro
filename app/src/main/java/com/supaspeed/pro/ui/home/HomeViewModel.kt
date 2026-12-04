@@ -1,6 +1,7 @@
 package com.supaspeed.pro.ui.home
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.supaspeed.pro.data.ytdlp.YtDlpBridge
 import com.supaspeed.pro.ui.components.VideoItem
@@ -8,6 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 /**
  * Home feed state. On launch the feed auto-loads YouTube's real Trending
@@ -31,11 +35,63 @@ data class HomeUiState(
 )
 
 class HomeViewModel(
+    application: Application,
     private val bridge: YtDlpBridge = YtDlpBridge(),
-) : ViewModel() {
+) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    // Trending cache (ROUND 10): the grid used to sit on a spinner for
+    // 20-60s on a slow connection ("mone hoi 1G network"). The last
+    // good trending list is now saved to a file, so the grid appears
+    // INSTANTLY from cache on launch while a fresh list loads in the
+    // background and replaces it. No fake videos — only real results
+    // from a previous successful load, clearly refreshed each launch.
+    private val trendingCacheFile = File(application.filesDir, "trending_cache.json")
+
+    private fun saveTrendingCache(videos: List<VideoItem>) {
+        runCatching {
+            val arr = JSONArray()
+            videos.forEach { v ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", v.id)
+                        put("title", v.title)
+                        put("channel", v.channel)
+                        put("views", v.views)
+                        put("age", v.age)
+                        put("durationSec", v.durationSec)
+                        put("thumbnailUrl", v.thumbnailUrl)
+                        put("videoUrl", v.videoUrl)
+                    },
+                )
+            }
+            trendingCacheFile.writeText(arr.toString())
+        }
+    }
+
+    private fun loadTrendingCache(): List<VideoItem> {
+        if (!trendingCacheFile.exists()) return emptyList()
+        val arr = JSONArray(trendingCacheFile.readText())
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    VideoItem(
+                        id = o.optString("id"),
+                        title = o.optString("title"),
+                        channel = o.optString("channel"),
+                        views = o.optString("views"),
+                        age = o.optString("age"),
+                        durationSec = o.optLong("durationSec"),
+                        thumbnailUrl = o.optString("thumbnailUrl"),
+                        videoUrl = o.optString("videoUrl"),
+                    ),
+                )
+            }
+        }
+    }
 
     val trendingSearches: List<String> = listOf(
         "Coke Studio Bangla",
@@ -61,14 +117,25 @@ class HomeViewModel(
 
     /** Loads YouTube's real Trending feed for the Home grid. Called once
      *  when Home first appears — the grid must never sit empty by design.
-     *  On failure the error is a short friendly line (never a raw
-     *  traceback) and the screen offers Retry + the trending chips. */
+     *  ROUND 10: a cached list (if any) shows instantly first, then the
+     *  fresh list replaces it; if the refresh fails, the cached grid
+     *  simply stays. On failure with no cache the error is a short
+     *  friendly line (never a raw traceback) and the screen offers
+     *  Retry + the trending chips. */
     fun loadTrending() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                isLoading = true, error = null, hasSearched = true,
-                isTrendingFeed = true, query = "",
-            )
+            val cached = runCatching { loadTrendingCache() }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false, error = null, hasSearched = true,
+                    isTrendingFeed = true, query = "", videos = cached,
+                )
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = true, error = null, hasSearched = true,
+                    isTrendingFeed = true, query = "",
+                )
+            }
             runCatching {
                 bridge.trending().map { r ->
                     VideoItem(
@@ -84,12 +151,20 @@ class HomeViewModel(
                 }
             }.onSuccess { results ->
                 _uiState.value = _uiState.value.copy(isLoading = false, videos = results)
+                runCatching { saveTrendingCache(results) }
             }.onFailure { e ->
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    videos = emptyList(),
-                    error = YtDlpBridge.friendlyError(e),
-                )
+                // No cache: show the friendly error. With cache: keep
+                // the cached grid, silently — a failed refresh must not
+                // blank a grid the user is already looking at.
+                if (cached.isEmpty()) {
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        videos = emptyList(),
+                        error = YtDlpBridge.friendlyError(e),
+                    )
+                } else {
+                    _uiState.value = _uiState.value.copy(isLoading = false)
+                }
             }
         }
     }

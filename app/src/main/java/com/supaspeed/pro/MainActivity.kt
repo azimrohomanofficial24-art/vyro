@@ -71,8 +71,10 @@ import com.supaspeed.pro.ui.theme.VyroMuted
 import com.supaspeed.pro.ui.theme.VyroRed
 import com.supaspeed.pro.ui.theme.VyroSurface
 import com.supaspeed.pro.ui.theme.VyroTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -215,8 +217,17 @@ private fun MainNavHost(
         tasks.filter {
             it.statusEnum == DownloadStatus.QUEUED ||
                 it.statusEnum == DownloadStatus.DOWNLOADING ||
-                it.statusEnum == DownloadStatus.PAUSED
+                it.statusEnum == DownloadStatus.PAUSED ||
+                it.statusEnum == DownloadStatus.MERGING
         }.associate { it.videoId to it.progress }
+    }
+    // Videos in the merge/render phase (ROUND 10): the video+audio
+    // streams finished downloading and are being joined into one file.
+    // The grid card shows the SAME red line sweeping again under a
+    // "Rendering…" label, so the two steps read as one video's
+    // resources — not a stuck download.
+    val mergingVideos = remember(tasks) {
+        tasks.filter { it.statusEnum == DownloadStatus.MERGING }.map { it.videoId }.toSet()
     }
     val bridge = remember { YtDlpBridge() }
     var browserStartUrl by remember { mutableStateOf<String?>(null) }
@@ -250,6 +261,16 @@ private fun MainNavHost(
                 }
                 openTabFlow.value = null
             }
+        }
+    }
+
+    // Warm up the Python engine while the app starts (ROUND 10):
+    // starting Chaquopy costs seconds, and the first trending/search
+    // call used to pay that cost on top of the network wait — part of
+    // the "1G network" feeling. Warming it here overlaps the splash.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            runCatching { YtDlpBridge.ensurePythonStarted() }
         }
     }
 
@@ -288,14 +309,21 @@ private fun MainNavHost(
     /** Resolves a video to a playable direct stream and opens the player.
      *  ROUND 9: the audio URL travels with the video URL. YouTube 720p+
      *  video streams carry NO audio — playing the video URL alone gave
-     *  a silent picture, which is why "ভিডিওর সাউন্ড নেই". */
+     *  a silent picture, which is why "ভিডিওর সাউন্ড নেই".
+     *  ROUND 10: prefer a single COMBINED stream at or below 720p
+     *  (itag 22 etc.) — one stream to buffer, sound included, smooth
+     *  playback even on a slow connection. The merged video+audio plan
+     *  is only the fallback when no combined stream exists. */
     fun playVideo(video: VideoItem) {
         scope.launch {
             runCatching {
                 val info = bridge.resolveUrl(video.videoUrl)
-                val plan = info.pickVideoDownload()
-                    ?: error("No playable stream found for this video")
-                plan.video.url to plan.audio?.url
+                info.bestCombinedFormat(720)?.let { it.url to null }
+                    ?: run {
+                        val plan = info.pickVideoDownload()
+                            ?: error("No playable stream found for this video")
+                        plan.video.url to plan.audio?.url
+                    }
             }.onSuccess { (videoUrl, audioUrl) ->
                 navController.navigate(playerRoute(videoUrl, video.title, video.id, audioUrl))
             }.onFailure {
@@ -431,6 +459,7 @@ private fun MainNavHost(
                         )
                     },
                     downloadingProgress = downloadingProgress,
+                    mergingVideos = mergingVideos,
                 )
             }
             composable("explore") {

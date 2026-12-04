@@ -3,6 +3,11 @@ package com.supaspeed.pro.ui.home
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -111,6 +116,9 @@ fun HomeScreen(
     // in MainActivity. A video in this map is downloading right now: its
     // grid card shows an animated spinner + a long red progress line.
     downloadingProgress: Map<String, Float> = emptyMap(),
+    // Video ids currently in the merge/render phase (ROUND 10): their
+    // card shows the SAME red line sweeping again under "Rendering…".
+    mergingVideos: Set<String> = emptySet(),
     viewModel: HomeViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -262,141 +270,21 @@ fun HomeScreen(
             }
             state.videos.isEmpty() -> EmptyState("No results", "Try a different search or check the link and try again.")
             else -> {
-                val hero = state.videos.first()
-                val rest = state.videos.drop(1)
+                // ROUND 10: one big card per video — full-width thumbnail
+                // + download button only. No title, no channel, no views,
+                // no "Trending Now" header: the grid is pictures + buttons.
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    // Hero card: top result, big thumbnail + Download button.
-                    item {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = VyroSurface),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth().clickable { onOpenDetails(hero) },
-                        ) {
-                            Box {
-                                AsyncImage(
-                                    model = hero.thumbnailUrl,
-                                    contentDescription = hero.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(200.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(VyroElevated),
-                                )
-                                // Bottom scrim: the title sits over the
-                                // photo, so without it white text on a
-                                // bright thumbnail is unreadable.
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                colors = listOf(
-                                                    Color.Transparent,
-                                                    Color.Black.copy(alpha = 0.8f),
-                                                ),
-                                            ),
-                                        ),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(12.dp),
-                                ) {
-                                    Text(
-                                        hero.title,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        listOf(hero.channel, hero.views, formatDuration(hero.durationSec))
-                                            .filter { it.isNotBlank() }.joinToString(" • "),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.85f),
-                                    )
-                                }
-                                val heroProgress = downloadingProgress[hero.id]
-                                IconButton(
-                                    onClick = { selectedVideo = hero },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(12.dp)
-                                        .size(48.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .background(VyroRed, CircleShape)
-                                            .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (heroProgress != null) {
-                                            CircularProgressIndicator(
-                                                color = Color.White,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        } else {
-                                            Icon(Icons.Filled.Download, contentDescription = "Download", tint = Color.White)
-                                        }
-                                    }
-                                }
-                                // Long red progress line while this video downloads.
-                                if (heroProgress != null) {
-                                    LinearProgressIndicator(
-                                        progress = { heroProgress.coerceIn(0f, 1f) },
-                                        color = VyroRed,
-                                        trackColor = Color.White.copy(alpha = 0.35f),
-                                        modifier = Modifier
-                                            .align(Alignment.BottomCenter)
-                                            .fillMaxWidth()
-                                            .height(4.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    item {
-                        Spacer(Modifier.height(4.dp))
-                        SectionHeader("Trending Now")
-                    }
-                    if (rest.isEmpty()) {
-                        item {
-                            VideoCard(
-                                video = hero,
-                                onClick = onOpenDetails,
-                                onDownloadClick = { selectedVideo = it },
-                            )
-                        }
-                    } else {
-                        item {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    // Card height: 144dp thumbnail + ~88dp title/meta.
-                                    .height(((rest.size + 1) / 2 * 232).dp),
-                                userScrollEnabled = false,
-                            ) {
-                                items(rest, key = { it.id }) { video ->
-                                    TrendingGridCard(
-                                        video = video,
-                                        onClick = { onOpenDetails(video) },
-                                        onDownloadClick = { selectedVideo = video },
-                                        downloadProgress = downloadingProgress[video.id],
-                                    )
-                                }
-                            }
-                        }
+                    items(state.videos, key = { it.id }) { video ->
+                        BigVideoCard(
+                            video = video,
+                            onClick = { onOpenDetails(video) },
+                            onDownloadClick = { selectedVideo = video },
+                            downloadProgress = downloadingProgress[video.id],
+                            isRendering = video.id in mergingVideos,
+                        )
                     }
                 }
             }
@@ -441,97 +329,106 @@ private fun TrendingSearchChips(viewModel: HomeViewModel) {
 }
 
 @Composable
-private fun TrendingGridCard(
+/**
+ * ROUND 10 big home card: full-width 200dp thumbnail + download
+ * button only — no title, no channel, no views, no duration. While
+ * the video downloads, the long red line at the bottom fills with
+ * real progress; while its video+audio are being joined, the SAME
+ * line sweeps again under a small "Rendering…" pill, so the two
+ * steps read as one video's resources.
+ */
+private fun BigVideoCard(
     video: VideoItem,
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
     // Non-null while this video downloads: animated spinner in the
     // download icon + a long red progress line under the thumbnail.
     downloadProgress: Float? = null,
+    // True while video+audio are being merged into one file.
+    isRendering: Boolean = false,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = VyroSurface),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().clickable { onClick() },
     ) {
-        Column {
-            Box(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .background(VyroElevated),
+        ) {
+            AsyncImage(
+                model = video.thumbnailUrl,
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+            IconButton(
+                onClick = onDownloadClick,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(144.dp)
-                    .background(VyroElevated),
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp)
+                    .size(48.dp),
             ) {
-                AsyncImage(
-                    model = video.thumbnailUrl,
-                    contentDescription = video.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
-                )
-                val duration = formatDuration(video.durationSec)
-                if (duration.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(6.dp)
-                            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(duration, color = Color.White, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-                IconButton(
-                    onClick = onDownloadClick,
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(6.dp)
-                        .size(40.dp),
+                        .size(48.dp)
+                        .background(VyroRed, CircleShape)
+                        .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .background(VyroRed, CircleShape)
-                            .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (downloadProgress != null) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            Icon(Icons.Filled.Download, contentDescription = "Download", tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
+                    if (downloadProgress != null && !isRendering) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    } else {
+                        Icon(Icons.Filled.Download, contentDescription = "Download", tint = Color.White)
                     }
-                }
-                // Long red line moving forward while downloading.
-                if (downloadProgress != null) {
-                    LinearProgressIndicator(
-                        progress = { downloadProgress.coerceIn(0f, 1f) },
-                        color = VyroRed,
-                        trackColor = Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(4.dp),
-                    )
                 }
             }
-            Column(Modifier.padding(10.dp)) {
-                Text(
-                    video.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = VyroText,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            // Rendering: the same red line sweeps again, labelled, so
+            // the join step is visible as the video's second step.
+            if (isRendering) {
+                val sweep by rememberInfiniteTransition(label = "renderSweep").animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1200),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                    label = "renderProgress",
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    listOf(video.channel, video.views).filter { it.isNotBlank() }.joinToString(" • "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = VyroMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(12.dp)
+                        .background(VyroRed, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Rendering…", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+                LinearProgressIndicator(
+                    progress = { sweep },
+                    color = VyroRed,
+                    trackColor = Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(4.dp),
+                )
+            } else if (downloadProgress != null) {
+                // Long red line moving forward while downloading.
+                LinearProgressIndicator(
+                    progress = { downloadProgress.coerceIn(0f, 1f) },
+                    color = VyroRed,
+                    trackColor = Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(4.dp),
                 )
             }
         }

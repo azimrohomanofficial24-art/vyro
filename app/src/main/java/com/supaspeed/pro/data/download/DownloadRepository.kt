@@ -320,6 +320,35 @@ class DownloadRepository private constructor(context: Context) {
                 )
                 dao.update(task)
                 audioUrl = task.audioDirectUrl
+            } else if (
+                task.status == DownloadStatus.FAILED.name ||
+                task.status == DownloadStatus.PAUSED.name
+            ) {
+                // ROUND 10 — the "download hoina" root cause: a failed or
+                // paused task retried hours later reuses the stored direct
+                // stream URLs, but YouTube's direct URLs expire after a
+                // few hours — so the retry could NEVER succeed (probe
+                // fails: "Could not read the file size from the server").
+                // Re-resolve fresh URLs for the same format, keeping the
+                // file path so finished part files resume instead of
+                // re-downloading from zero.
+                dao.updateStatus(taskId, DownloadStatus.DOWNLOADING.name)
+                val info = bridge.extractFormats(task.webpageUrl, task.cookies)
+                val plan = resolvePlan(info, task.formatId)
+                    ?: throw IllegalStateException("No downloadable format found for this video")
+                val primary = when (plan) {
+                    is DownloadPlan.AudioOnly -> plan.audio
+                    is DownloadPlan.Video -> plan.video
+                }
+                val mergeAudio = (plan as? DownloadPlan.Video)?.audio
+                task = task.copy(
+                    directUrl = primary.url,
+                    formatId = primary.formatId,
+                    audioDirectUrl = mergeAudio?.url ?: "",
+                    audioFormatId = mergeAudio?.formatId ?: "",
+                )
+                dao.update(task)
+                audioUrl = task.audioDirectUrl
             }
             val needsMerge = audioUrl.isNotBlank()
             var finalFile = File(task.filePath)
@@ -383,11 +412,15 @@ class DownloadRepository private constructor(context: Context) {
                 // must not read 100% before the finished file exists —
                 // that was the "red line finishes, video vanishes"
                 // moment when the merge then failed.
+                // ROUND 10: the merge runs under its own MERGING status
+                // (not DOWNLOADING) so the UI can show it as the second
+                // step — the same red line sweeps again under
+                // "Rendering…" — instead of looking stuck at 99%.
                 val (videoChunks, audioChunks) = chunkLists!!
                 val mergingBytes = (totalBytes * 99 / 100).coerceAtLeast(0L)
                 dao.updateProgress(
                     task.id, mergingBytes, totalBytes, 0, 0,
-                    DownloadStatus.DOWNLOADING.name, chunkJson(videoChunks),
+                    DownloadStatus.MERGING.name, chunkJson(videoChunks),
                 )
                 dao.updateAudioChunks(task.id, chunkJson(audioChunks))
                 val mergedTmp = File(task.filePath + MERGED_TMP_SUFFIX)
