@@ -1,6 +1,7 @@
 package com.supaspeed.pro.ui.player
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.graphics.Bitmap
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Loop
@@ -112,6 +115,9 @@ fun PlayerScreen(
     videoUri: Uri,
     title: String,
     onClose: () -> Unit,
+    // Separate audio stream for DASH videos (ROUND 9): without it the
+    // picture plays silent. Null for local files (already merged).
+    audioUri: Uri? = null,
 ) {
     val context = LocalContext.current
     val manager = remember { PlayerManager(context.applicationContext) }
@@ -127,6 +133,7 @@ fun PlayerScreen(
     var episodesPanel by remember { mutableStateOf(false) }
     var fitMode by remember { mutableStateOf(true) } // true = Fit, false = Fill
     var locked by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
     var showUnlock by remember { mutableStateOf(false) }
     var liked by remember { mutableStateOf<Boolean?>(null) } // true = like, false = dislike
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -151,10 +158,15 @@ fun PlayerScreen(
     }
 
     DisposableEffect(videoId) {
-        manager.setMediaItem(videoId, videoUri, title)
+        manager.setMediaItem(videoId, videoUri, title, audioUri = audioUri)
         onDispose {
             manager.release()
             previewBitmap?.recycle()
+            // Leaving the player always returns the app to portrait,
+            // so the rest of the app never stays sideways.
+            (context as? Activity)?.let { activity ->
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
         }
     }
 
@@ -776,6 +788,27 @@ fun PlayerScreen(
                                 Icons.Filled.Loop,
                                 contentDescription = "Loop",
                                 tint = if (state.isLooping) VyroRed else VyroText,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        // Rotate / fullscreen (ROUND 9): the player had no
+                        // way to go landscape at all. Toggles the activity
+                        // orientation; leaving the player restores portrait.
+                        IconButton(onClick = {
+                            val activity = context as? Activity
+                            activity?.let {
+                                isFullscreen = !isFullscreen
+                                it.requestedOrientation = if (isFullscreen) {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                }
+                            }
+                        }) {
+                            Icon(
+                                if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                contentDescription = "Fullscreen",
+                                tint = if (isFullscreen) VyroRed else VyroText,
                                 modifier = Modifier.size(22.dp),
                             )
                         }

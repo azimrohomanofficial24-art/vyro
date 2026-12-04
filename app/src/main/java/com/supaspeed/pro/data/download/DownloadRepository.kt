@@ -433,10 +433,22 @@ class DownloadRepository private constructor(context: Context) {
                             finalFile = outFile
                         }
                     }
-                    is MediaMerger.Result.Failure ->
-                        // Short message only: merged.message carries raw
-                        // ffmpeg stderr, which must never reach the UI.
-                        throw IllegalStateException("Could not combine video and audio. Try again, or pick a lower quality.")
+                    is MediaMerger.Result.Failure -> {
+                        // Short message only, but WITH the real reason:
+                        // the old generic line hid every cause (a missing
+                        // ffmpeg library, a bad stream pair, a real ffmpeg
+                        // error all looked identical), so a failed merge
+                        // could never be diagnosed from the phone. The
+                        // detail is one short line, never a raw stderr dump.
+                        val reason = merged.message
+                            .lineSequence().firstOrNull().orEmpty()
+                            .take(90).trim()
+                        throw IllegalStateException(
+                            "Could not combine video and audio" +
+                                (if (reason.isNotBlank()) " ($reason)" else "") +
+                                ". Try again, or pick a lower quality.",
+                        )
+                    }
                 }
             } else {
                 val partFile = File(task.filePath + PART_SUFFIX)

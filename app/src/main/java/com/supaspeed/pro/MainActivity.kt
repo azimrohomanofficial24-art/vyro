@@ -280,18 +280,24 @@ private fun MainNavHost(
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
-    fun playerRoute(uriString: String, title: String, videoId: String): String =
+    fun playerRoute(uriString: String, title: String, videoId: String, audioUriString: String? = null): String =
         "player?uri=${Uri.encode(uriString)}" +
-            "&title=${Uri.encode(title)}&videoId=${Uri.encode(videoId)}"
+            "&title=${Uri.encode(title)}&videoId=${Uri.encode(videoId)}" +
+            "&audioUri=${Uri.encode(audioUriString.orEmpty())}"
 
-    /** Resolves a video to a playable direct stream and opens the player. */
+    /** Resolves a video to a playable direct stream and opens the player.
+     *  ROUND 9: the audio URL travels with the video URL. YouTube 720p+
+     *  video streams carry NO audio — playing the video URL alone gave
+     *  a silent picture, which is why "ভিডিওর সাউন্ড নেই". */
     fun playVideo(video: VideoItem) {
         scope.launch {
             runCatching {
                 val info = bridge.resolveUrl(video.videoUrl)
-                info.bestStreamUrl() ?: error("No playable stream found for this video")
-            }.onSuccess { streamUrl ->
-                navController.navigate(playerRoute(streamUrl, video.title, video.id))
+                val plan = info.pickVideoDownload()
+                    ?: error("No playable stream found for this video")
+                plan.video.url to plan.audio?.url
+            }.onSuccess { (videoUrl, audioUrl) ->
+                navController.navigate(playerRoute(videoUrl, video.title, video.id, audioUrl))
             }.onFailure {
                 // Friendly line only — never a raw engine error in a toast.
                 toast("Could not play this video")
@@ -566,21 +572,24 @@ private fun MainNavHost(
                 )
             }
             composable(
-                route = "player?uri={uri}&title={title}&videoId={videoId}",
+                route = "player?uri={uri}&title={title}&videoId={videoId}&audioUri={audioUri}",
                 arguments = listOf(
                     navArgument("uri") { type = NavType.StringType },
                     navArgument("title") { type = NavType.StringType; defaultValue = "Video" },
                     navArgument("videoId") { type = NavType.StringType; defaultValue = "" },
+                    navArgument("audioUri") { type = NavType.StringType; defaultValue = "" },
                 ),
             ) { backStackEntry ->
                 val uriString = backStackEntry.arguments?.getString("uri").orEmpty()
                 val title = backStackEntry.arguments?.getString("title") ?: "Video"
                 val videoId = backStackEntry.arguments?.getString("videoId").orEmpty()
+                val audioUriString = backStackEntry.arguments?.getString("audioUri").orEmpty()
                 PlayerScreen(
                     videoId = videoId,
                     videoUri = Uri.parse(uriString),
                     title = title,
                     onClose = { navController.popBackStack() },
+                    audioUri = audioUriString.takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
                 )
             }
         }

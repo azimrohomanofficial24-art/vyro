@@ -241,7 +241,7 @@ fun HomeScreen(
 
         Spacer(Modifier.height(16.dp))
         when {
-            state.isLoading -> LoadingState(if (state.isTrendingFeed) "Loading trending…" else "Searching…")
+            state.isLoading -> VideoGridSkeleton()
             state.error != null -> {
                 ErrorState("Couldn't load videos", state.error ?: "", onRetry = { viewModel.retry() })
                 Spacer(Modifier.height(8.dp))

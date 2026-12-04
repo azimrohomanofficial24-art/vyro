@@ -162,27 +162,35 @@ def _is_video(entry):
 def search_json(query):
     """YouTube search for ``query`` — up to 10 results, JSON array.
 
-    Tries the yt-dlp search API first, then the plain search-results
-    page (same host as a video page, which resolves on device even
-    when the API host does not). The page fallback uses flat
-    extraction — entries only, no per-video info fetch — so it stays
-    fast. Raises a SHORT error — the UI shows a friendly message +
-    Retry, never a raw traceback.
+    ROUND 9 (2026-12-05): the old code ran a FULL ``ytsearch10:``
+    first — yt-dlp then fetched full metadata for every one of the
+    10 results (10 separate page fetches, ~37s in the VM test, and
+    the DNS-failing API path on his phone), so a search sat spinning
+    and came back empty. Now FLAT extraction goes first
+    (``ytsearch10:`` with ``extract_flat`` — one call, 2.8s in the
+    VM test, thumbnails included), with the flat search-results
+    page as fallback. Raises a SHORT error — the UI shows a friendly
+    message + Retry, never a raw traceback.
     """
     query = (query or "").strip()
     if not query:
         return "[]"
-    with yt_dlp.YoutubeDL(_ydl_opts()) as ydl:
-        try:
-            info = _extract(ydl, "ytsearch10:%s" % query)
-        except Exception:
-            flat_opts = dict(_ydl_opts())
-            flat_opts["extract_flat"] = True
-            with yt_dlp.YoutubeDL(flat_opts) as flat_ydl:
-                try:
-                    info = _extract(flat_ydl, _search_page_url(query))
-                except Exception:
-                    raise RuntimeError("Search failed")
+    flat_opts = dict(_ydl_opts())
+    flat_opts["extract_flat"] = True
+    flat_opts["socket_timeout"] = 15
+    flat_opts["retries"] = 1
+    info = None
+    with yt_dlp.YoutubeDL(flat_opts) as flat_ydl:
+        for target in ("ytsearch10:%s" % query, _search_page_url(query)):
+            try:
+                info = flat_ydl.extract_info(target, download=False)
+                if (info or {}).get("entries"):
+                    break
+                info = None
+            except Exception:
+                info = None
+    if not info:
+        raise RuntimeError("Search failed")
     entries = (info or {}).get("entries") or []
     return json.dumps([_summary(e) for e in entries if e and _is_video(e)])
 

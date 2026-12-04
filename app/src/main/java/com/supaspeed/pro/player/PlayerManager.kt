@@ -10,8 +10,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionParameters
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -96,8 +97,22 @@ class PlayerManager(context: Context) {
     val exoPlayer: ExoPlayer get() = player
 
     /** Loads a local file or a direct (already-resolved) URL. DRM-protected or
-     *  paywalled streams are not supported and will surface as a player error. */
-    fun setMediaItem(videoId: String, uri: Uri, title: String, subtitleUri: Uri? = null) {
+     *  paywalled streams are not supported and will surface as a player error.
+     *
+     *  ROUND 9 (2026-12-05): [audioUri] is the separate audio stream for
+     *  DASH videos. YouTube 720p+ streams are video-ONLY — the old code
+     *  played the best video URL alone, so the picture played with NO
+     *  SOUND at all ("ভিডিওর সাউন্ড নেই"). When an audio URL is given,
+     *  the video and audio are played together via a MergingMediaSource,
+     *  so 1080p keeps its picture AND its sound. Local files (already
+     *  merged) pass no audio URL and play as before. */
+    fun setMediaItem(
+        videoId: String,
+        uri: Uri,
+        title: String,
+        subtitleUri: Uri? = null,
+        audioUri: Uri? = null,
+    ) {
         currentVideoId = videoId
         val builder = MediaItem.Builder().setUri(uri).setMediaMetadata(
             androidx.media3.common.MediaMetadata.Builder().setTitle(title).build(),
@@ -113,7 +128,19 @@ class PlayerManager(context: Context) {
                 ),
             )
         }
-        player.setMediaItem(builder.build())
+        val mediaItem = builder.build()
+        if (audioUri != null) {
+            // DefaultDataSource handles both https streams and local files.
+            val factory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(appContext))
+            player.setMediaSource(
+                MergingMediaSource(
+                    factory.createMediaSource(mediaItem),
+                    factory.createMediaSource(MediaItem.fromUri(audioUri)),
+                ),
+            )
+        } else {
+            player.setMediaItem(mediaItem)
+        }
         val resumeAt = getResumePosition(videoId)
         player.prepare()
         if (resumeAt > 0) player.seekTo(resumeAt)

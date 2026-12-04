@@ -19,6 +19,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -364,6 +368,75 @@ fun LoadingState(message: String = "Loading…", modifier: Modifier = Modifier) 
         CircularProgressIndicator(color = VyroRed)
         Spacer(Modifier.height(12.dp))
         Text(message, style = MaterialTheme.typography.bodyMedium, color = VyroMuted)
+    }
+}
+
+/**
+ * Shimmer-style skeleton of the Home grid (ROUND 9): the old loading
+ * state was only a centred logo + spinner, so the grid looked dead
+ * while trending loaded ("গ্রিডের লোডিং এনিমেশন নেই"). This mirrors
+ * the real grid — one 200dp hero placeholder + 2-column cards with a
+ * 144dp thumbnail and two text lines — all gently pulsing, so the
+ * user sees the grid taking shape while it loads.
+ */
+@Composable
+fun VideoGridSkeleton() {
+    val pulse by rememberInfiniteTransition(label = "gridSkeleton").animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 800),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeletonPulse",
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(VyroElevated)
+                .alpha(pulse),
+        )
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().height((3 * 232).dp),
+            userScrollEnabled = false,
+        ) {
+            items(6) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(144.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(VyroElevated)
+                            .alpha(pulse),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.9f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(VyroElevated)
+                            .alpha(pulse),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.6f)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(VyroElevated)
+                            .alpha(pulse),
+                    )
+                }
+            }
+        }
     }
 }
 
