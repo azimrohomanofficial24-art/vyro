@@ -17,15 +17,16 @@ android {
         versionCode = 2
         versionName = "1.2.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // ROUND 10 — smaller APK, arm64-only: Chaquopy REQUIRES
-        // ndk.abiFilters to exist (build #33 failed without it), and
-        // Gradle forbids abiFilters together with an ABI split (build
-        // #32 failed with both). So no splits block: abiFilters alone
-        // already limits the packaged native libs to arm64-v8a, which
-        // is what made the APK big (Chaquopy shipped 4 ABIs +
-        // ffmpeg-kit 2). Nearly every modern phone is arm64-v8a.
+        // ROUND 10 fix 3 (2026-12-05 ~02:05): the arm64-only build
+        // (#35, 42.8 MB) CRASHES on launch on his phone — it opens
+        // then closes immediately. The only native-level change since
+        // the last working build (#30) was the ABI restriction, so
+        // revert to the proven universal set (all 4 ABIs, Chaquopy +
+        // ffmpeg-kit as before). A working 67 MB app beats a crashing
+        // 42 MB one; size can be revisited later (per-ABI APKs) once
+        // the app is stable. All round-10 features still ship.
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
         vectorDrawables {
             useSupportLibrary = true
