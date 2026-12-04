@@ -190,37 +190,43 @@ def search_json(query):
 def trending_json():
     """YouTube's real Trending feed — up to 20 videos, JSON array.
 
-    This is what the Home grid shows on launch. Same host as a video
-    page, so it works wherever resolving works. Falls back, in order,
-    to a flat read of the feed page, then a generic trending search,
-    then a flat read of the plain search-results page — the page
-    fallback is the one proven to resolve on device when the ytsearch
-    API host fails DNS (\"[Errno 7] No address associated with
-    hostname\"), so the grid must not sit empty for that reason.
+    This is what the Home grid shows on launch. ROUND 8 (2026-12-05):
+    the old order tried the full (non-flat) /feed/trending page FIRST —
+    that page redirects to the YouTube home page, and a full extraction
+    of that huge page takes minutes on a phone connection, so the grid
+    sat on "Loading trending…" for ages before the working fallback
+    ever ran (user: "অনেক দেরি হল"). Now the FAST path goes first: a
+    flat read of the plain search-results page for "trending" — the
+    one proven to work on his phone (75 videos in the VM test) — then
+    ytsearch, then the flat feed page. The slow full feed-page
+    extraction is dropped entirely. Each attempt gets ONE try with a
+    short 15s socket timeout and a single yt-dlp retry, so a dead
+    attempt dies in seconds instead of minutes.
     """
-    flat_opts = dict(_ydl_opts())
-    flat_opts["extract_flat"] = True
+    opts = dict(_ydl_opts())
+    opts["extract_flat"] = True
+    opts["socket_timeout"] = 15
+    opts["retries"] = 1
     attempts = [
-        (None, "https://www.youtube.com/feed/trending"),
-        (flat_opts, "https://www.youtube.com/feed/trending"),
-        (None, "ytsearch20:trending"),
-        (flat_opts, _search_page_url("trending")),
+        _search_page_url("trending"),
+        "ytsearch20:trending",
+        "https://www.youtube.com/feed/trending",
     ]
     info = None
-    with yt_dlp.YoutubeDL(_ydl_opts()) as ydl:
-        with yt_dlp.YoutubeDL(flat_opts) as flat_ydl:
-            for opts, target in attempts:
-                try:
-                    info = _extract(flat_ydl if opts is flat_opts else ydl, target)
-                    if (info or {}).get("entries"):
-                        break
-                    info = None
-                except Exception:
-                    info = None
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        for target in attempts:
+            try:
+                info = ydl.extract_info(target, download=False)
+                if (info or {}).get("entries"):
+                    break
+                info = None
+            except Exception:
+                info = None
     if not info:
         raise RuntimeError("Could not load trending videos")
     entries = (info or {}).get("entries") or []
-    return json.dumps([_summary(e) for e in entries if e and _is_video(e)])
+    videos = [_summary(e) for e in entries if e and _is_video(e)]
+    return json.dumps(videos[:20])
 
 
 def resolve_json(url, cookies=None):
