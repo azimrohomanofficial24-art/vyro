@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Public Downloads/VYRO folder (when All files access is granted). -->
+    <external-path name="downloads" path="Download/VYRO/" />
+    <external-path name="downloads_root" path="Download/" />
+    <!-- App-specific external storage fallback. -->
+    <external-files-path name="external_files" path="." />
+    <external-cache-path name="external_cache" path="." />
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>
