@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VYRO</string>
+    <string name="notification_channel_downloads">Downloads</string>
+    <string name="notification_channel_downloads_desc">Download progress, finished and failed downloads</string>
+    <string name="notification_downloading">Downloading</string>
+    <string name="notification_download_complete">Download complete</string>
+    <string name="notification_download_failed">Download failed</string>
+    <string name="notification_preparing">Preparing download…</string>
+    <string name="notification_tap_to_view">Tap to view your downloads</string>
+</resources>
