@@ -1,0 +1,31 @@
+<!-- VYRO logo mark, transcribed from design/VYRO_HD_Assets/02_Logo_and_App_Icon/VYRO_Logo.svg.
+     NOTE: the source SVG also contains the "VYRO" / "VIDEO DOWNLOADER" wordmark as
+     <text> elements, which cannot be represented in an Android vector drawable.
+     This drawable is the logo MARK only (dark banner + red play shape); pair it
+     with a Text composable for the wordmark where the full lockup is needed. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="120dp"
+    android:height="36dp"
+    android:viewportWidth="1200"
+    android:viewportHeight="360">
+    <path
+        android:fillColor="#080808"
+        android:pathData="M32,0 H1168 A32,32 0 0 1 1200,32 V328 A32,32 0 0 1 1168,360 H32 A32,32 0 0 1 0,328 V32 A32,32 0 0 1 32,0 Z" />
+    <path
+        android:pathData="M75 55 Q75 30 102 45 L300 155 Q330 175 300 195 L102 305 Q75 320 75 295 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="75"
+                android:startY="55"
+                android:endX="330"
+                android:endY="195"
+                android:startColor="#FF2938"
+                android:endColor="#9D0010" />
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#080808"
+        android:pathData="M155 115 L255 175 L155 235 Z" />
+</vector>
