@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.supaspeed.pro.BuildConfig
 import com.supaspeed.pro.data.cookies.CookieStore
 import com.supaspeed.pro.data.model.VideoFormatInfo
 import com.supaspeed.pro.data.model.VideoInfo
@@ -602,15 +603,18 @@ class DownloadRepository private constructor(context: Context) {
                 audioUrl = task.audioDirectUrl
             }
             val needsMerge = audioUrl.isNotBlank()
-            // STAGE F: cookies for the media URLs themselves are looked
-            // up per URL host — a stored entry is sent ONLY to a URL
-            // whose own host matches it. In practice the direct media
-            // URLs live on a CDN host (e.g. googlevideo.com) that has no
-            // stored cookies, so no cookies are sent there; the signed
-            // direct URLs yt-dlp returns do not need them. Host A's
-            // cookies are never sent to host B.
-            val videoCookies = cookiesForUrl(task.directUrl)
-            val audioCookies = if (audioUrl.isNotBlank()) cookiesForUrl(audioUrl) else null
+            // FAILURE 1 (2026-12-05): cookies for the media URLs go
+            // through [cookiesForMediaUrl], not the exact-host-only
+            // [cookiesForUrl]. The session cookies were captured under
+            // the page host (e.g. instagram.com) but the media lives on
+            // the platform's CDN (e.g. cdninstagram.com), which has no
+            // stored entry of its own — exact-host lookup sent nothing
+            // there, so a sign-in-gated stream came back as an HTML
+            // error page. The CDN fallback sends the page host's
+            // cookies ONLY to that same platform's CDN hosts, never to
+            // another platform.
+            val videoCookies = cookiesForMediaUrl(task.webpageUrl, task.directUrl)
+            val audioCookies = if (audioUrl.isNotBlank()) cookiesForMediaUrl(task.webpageUrl, audioUrl) else null
             var finalFile = File(task.filePath)
 
             // ---- 2. Probe + 3. Download, with back-off retries. ----
@@ -635,6 +639,17 @@ class DownloadRepository private constructor(context: Context) {
                     if (needsMerge && (ap == null || ap.totalBytes <= 0)) {
                         throw IllegalStateException("Could not read the audio size from the server")
                     }
+                    // FAILURE 1 (2026-12-05): fail fast when the probe
+                    // itself reports an error page instead of media.
+                    // An HTML/JSON body served with HTTP 200 + a
+                    // Content-Length used to download byte-exactly and
+                    // only fail later at merge time — and then poison
+                    // every retry, because the corrupt part file was
+                    // trusted as valid resume state. This throw is
+                    // deterministic (not transient), so it fails at
+                    // once instead of burning the back-off budget.
+                    failFastOnErrorPageContentType(vp, "video")
+                    if (ap != null) failFastOnErrorPageContentType(ap, "audio")
                     val probedTotal = vp.totalBytes + (ap?.totalBytes ?: 0L)
                     // STAGE C (audit 3.4/3.11): the format or size may have
                     // changed since the last attempt (re-resolve picked a
@@ -815,15 +830,19 @@ class DownloadRepository private constructor(context: Context) {
                         }
                     }
                     is MediaMerger.Result.Failure -> {
-                        // Short message only, but WITH the real reason:
-                        // the old generic line hid every cause (a missing
-                        // ffmpeg library, a bad stream pair, a real ffmpeg
-                        // error all looked identical), so a failed merge
-                        // could never be diagnosed from the phone. The
-                        // detail is one short line, never a raw stderr dump.
+                        // Short message only, but WITH the FULL real
+                        // reason: the old generic line hid every cause
+                        // (a missing ffmpeg library, a bad stream pair,
+                        // a real ffmpeg error all looked identical), so
+                        // a failed merge could never be diagnosed from
+                        // the phone. FAILURE 1: the old 90-char
+                        // truncation is gone — the whole first line is
+                        // stored and shown, so the cause is no longer
+                        // cut off mid-sentence. Still one line only,
+                        // never a raw stderr dump.
                         val reason = merged.message
                             .lineSequence().firstOrNull().orEmpty()
-                            .take(90).trim()
+                            .trim()
                         throw IllegalStateException(
                             "Could not combine video and audio" +
                                 (if (reason.isNotBlank()) " ($reason)" else "") +
@@ -867,6 +886,11 @@ class DownloadRepository private constructor(context: Context) {
                 "error" to message.take(120),
             )
             dao.updateStatus(taskId, DownloadStatus.FAILED.name, message)
+            // FAILURE 1: stamp the app version that produced this
+            // failure, so the Failed row can show whether the task is
+            // from an old build (and a retry after an update is a real
+            // new attempt, not the same old bug).
+            dao.updateFailedVersion(taskId, BuildConfig.VERSION_NAME)
             if (notificationsEnabled) {
                 DownloadNotifier.showFailed(appContext, task, message)
             }
@@ -1081,6 +1105,8 @@ class DownloadRepository private constructor(context: Context) {
     private suspend fun failFinished(task: DownloadTaskEntity, reason: String) {
         VyroLog.event("repository", "fail", "id" to task.id, "reason" to reason.take(120))
         dao.updateStatus(task.id, DownloadStatus.FAILED.name, reason)
+        // FAILURE 1: version stamp, as in runDownload's catch block.
+        dao.updateFailedVersion(task.id, BuildConfig.VERSION_NAME)
         if (notificationsEnabled) {
             DownloadNotifier.showFailed(appContext, task, reason)
         }
@@ -1129,6 +1155,67 @@ class DownloadRepository private constructor(context: Context) {
         CookieStore.hostOf(url)?.let { cookieStore.load(it) }
 
     /**
+     * FAILURE 1 (2026-12-05): cookies for a MEDIA (CDN) URL, given the
+     * page the download came from.
+     *
+     * Rule — exact media-host cookies first, then a same-platform CDN
+     * family fallback, never cross-platform:
+     * 1. Cookies stored under the media URL's own host win (the Stage F
+     *    rule, unchanged).
+     * 2. Otherwise, when the page host belongs to a platform whose CDN
+     *    family contains the media host (see [CDN_COOKIE_FAMILIES]),
+     *    the cookies stored under the PAGE host are returned. The
+     *    session was captured on the page (instagram.com) but the media
+     *    lives on the platform's CDN (cdninstagram.com / fbcdn.net),
+     *    which has no stored entry of its own — without this, a
+     *    sign-in-gated stream came back as an HTML error page.
+     * 3. One platform's cookies are NEVER sent to another platform's
+     *    hosts: instagram.com cookies go only to cdninstagram.com /
+     *    fbcdn.net, never to googlevideo.com, and vice versa.
+     *
+     * Host matching is dot-boundary exact ([hostMatchesSuffix]), so
+     * "notinstagram.com" never matches "instagram.com".
+     */
+    private suspend fun cookiesForMediaUrl(pageUrl: String, mediaUrl: String): String? {
+        // 1. Exact media-host cookies first.
+        CookieStore.hostOf(mediaUrl)?.let { cookieStore.load(it) }?.let { return it }
+        // 2. Same-platform CDN family fallback.
+        val pageHost = CookieStore.hostOf(pageUrl) ?: return null
+        val mediaHost = CookieStore.hostOf(mediaUrl) ?: return null
+        val cdnHosts = CDN_COOKIE_FAMILIES.firstOrNull { (pageSuffix, _) ->
+            hostMatchesSuffix(pageHost, pageSuffix)
+        }?.second ?: return null
+        if (cdnHosts.none { hostMatchesSuffix(mediaHost, it) }) return null
+        return cookieStore.load(pageHost)
+    }
+
+    /** True when [host] is exactly [suffix] or a sub-domain of it. */
+    private fun hostMatchesSuffix(host: String, suffix: String): Boolean =
+        host == suffix || host.endsWith(".$suffix")
+
+    /**
+     * FAILURE 1 (2026-12-05): fail fast when a probe reports an error
+     * page instead of media. [ChunkedDownloader] trusts Content-Length
+     * and never looks at Content-Type, so a text/html or
+     * application/json body served with HTTP 200 used to download
+     * byte-exactly and only fail at merge time. Throws a deterministic
+     * (non-transient) error with an honest message. A missing
+     * Content-Type never fails — some servers omit it on HEAD, and the
+     * part-file sniff ([MediaSniffer]) is the backstop for those.
+     */
+    private fun failFastOnErrorPageContentType(
+        probe: ChunkedDownloader.ProbeResult,
+        role: String,
+    ) {
+        val type = probe.contentType?.substringBefore(';')?.trim()?.lowercase() ?: return
+        if (type == "text/html" || type == "application/json") {
+            throw IllegalStateException(
+                "Server returned a web page instead of a $role — this link needs sign-in, or the video is unavailable",
+            )
+        }
+    }
+
+    /**
      * STAGE C (audit 3.4/3.11): validates persisted per-chunk progress
      * against the part file on disk and the (possibly new) total. Returns
      * the progress list the downloader may trust:
@@ -1149,6 +1236,18 @@ class DownloadRepository private constructor(context: Context) {
         partFile: File,
     ): List<Long> {
         if (totalBytes <= 0 || !partFile.exists()) return emptyList()
+        // FAILURE 1 (2026-12-05): a part file that is an HTML/JSON
+        // error page is NOT valid resume state, whatever its length
+        // says. The old code trusted length + chunk layout only, so a
+        // corrupt part file was re-trusted on every retry: zero bytes
+        // re-downloaded, same merge failure, forever. Delete it and
+        // return empty so the retry re-downloads from zero.
+        // UNKNOWN kinds are left alone — only definitely-not-media
+        // files are deleted (see MediaSniffer).
+        if (MediaSniffer.isDefinitelyNotMedia(MediaSniffer.sniff(partFile))) {
+            partFile.delete()
+            return emptyList()
+        }
         if (!supportsRange) {
             partFile.delete()
             return emptyList()
@@ -1358,6 +1457,19 @@ class DownloadRepository private constructor(context: Context) {
         /** STAGE C (audit 3.15): free-space headroom kept beyond the
          *  download size (and beyond the merge output size). */
         const val FREE_SPACE_MARGIN_BYTES = 16L * 1024 * 1024
+
+        /**
+         * FAILURE 1 (2026-12-05): page host -> CDN hosts that may
+         * receive that page's cookies (see [cookiesForMediaUrl]).
+         * One platform's cookies are never sent to another platform's
+         * hosts; a host not listed here gets no fallback at all.
+         */
+        val CDN_COOKIE_FAMILIES: List<Pair<String, List<String>>> = listOf(
+            "instagram.com" to listOf("cdninstagram.com", "fbcdn.net"),
+            "facebook.com" to listOf("fbcdn.net"),
+            "youtube.com" to listOf("googlevideo.com"),
+            "tiktok.com" to listOf("tiktokcdn.com", "byteoversea.com"),
+        )
 
         @Volatile
         private var instance: DownloadRepository? = null

@@ -340,7 +340,30 @@ private fun FailedDownloadRow(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(item.title, style = MaterialTheme.typography.titleSmall, color = VyroText, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(item.error, style = MaterialTheme.typography.bodySmall, color = VyroError, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // FAILURE 1 (2026-12-05): the FULL failure reason,
+                    // wrapped over as many lines as it needs — the old
+                    // maxLines = 2 + Ellipsis cut the cause off, and the
+                    // stored reason itself was truncated to 90 chars.
+                    // The reason is still first-line-only in storage,
+                    // never a raw stderr dump.
+                    Text(item.error, style = MaterialTheme.typography.bodySmall, color = VyroError)
+                    // FAILURE 1: version tag — makes clear whether this
+                    // task failed on an old build. Hidden for rows that
+                    // failed before the stamp existed (blank version).
+                    if (item.failedVersion.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(VyroElevated, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                "v${item.failedVersion}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VyroMuted,
+                            )
+                        }
+                    }
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) { Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = VyroMuted) }
             }

@@ -37,12 +37,15 @@ data class CompletedDownload(
 )
 
 /** A download that failed — shown in its own section with the reason
- *  and a Retry button, instead of silently disappearing. */
+ *  and a Retry button, instead of silently disappearing.
+ *  [failedVersion] is the app version that produced the failure
+ *  (FAILURE 1): blank for rows that failed before the stamp existed. */
 data class FailedDownload(
     val id: Long,
     val title: String,
     val thumbnailUrl: String,
     val error: String,
+    val failedVersion: String = "",
 )
 
 /**
@@ -200,6 +203,7 @@ class DownloadsViewModel(
                             thumbnailUrl = task.thumbnailUrl,
                             error = task.error?.takeIf { it.isNotBlank() }
                                 ?: "Download failed",
+                            failedVersion = task.failedVersion,
                         ),
                     )
                 }

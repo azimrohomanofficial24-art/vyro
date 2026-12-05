@@ -118,11 +118,12 @@ fun HomeScreen(
     // card shows the SAME red line sweeping again under "Rendering…".
     mergingVideos: Set<String> = emptySet(),
     // ROUND 12 — explicit factory (the pattern every other screen in
-    // the app uses): HomeViewModel is the app's only AndroidViewModel
-    // and the bare viewModel() call is the one unproven thing on the
-    // launch path since the app began closing on launch. Building it
-    // here with the Application, exactly like DownloadsScreen does,
-    // removes all doubt about the default factory.
+    // the app uses): HomeViewModel is one of the app's two
+    // AndroidViewModels (the other is BrowserViewModel) and the bare
+    // viewModel() call is the one unproven thing on the launch path
+    // since the app began closing on launch. Building it here with
+    // the Application, exactly like DownloadsScreen does, removes
+    // all doubt about the default factory.
     viewModel: HomeViewModel = run {
         val ctx = LocalContext.current
         viewModel(factory = object : androidx.lifecycle.ViewModelProvider.Factory {

@@ -44,9 +44,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // STAGE F (audit §2.5 P0, item 11): per-host cookie store, so a
     // signed-in session survives an app restart. AndroidViewModel (not
-    // ViewModel) so the store gets an application Context with no
-    // factory change — the default viewModel() factory constructs
-    // AndroidViewModels.
+    // plain ViewModel) so the store gets an application Context.
+    // FAILURE 2 (2026-12-05): the old comment here claimed the
+    // default viewModel() factory constructs AndroidViewModels — it
+    // does NOT in this app. The NavHost destination's default factory
+    // cannot build a ViewModel with no no-arg constructor, so the bare
+    // viewModel() call in BrowserScreen threw at composition and the
+    // app closed on every browser open. BrowserScreen now passes an
+    // explicit ViewModelProvider.Factory, same as Home/Explore.
     private val cookieStore = CookieStore(application.applicationContext)
 
     fun onUrlChanged(url: String, canGoBack: Boolean) {

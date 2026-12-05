@@ -73,7 +73,8 @@ fun ExploreScreen(
     onOpenDetails: (VideoItem) -> Unit = {},
     onDownloadEnqueue: (VideoItem, AudioFormat, VideoQualityOption, Boolean) -> Unit,
     // STAGE B2 (2026-12-05): explicit factory, same as HomeScreen
-    // (round 12). HomeViewModel is the app's only AndroidViewModel and
+    // (round 12). HomeViewModel is one of the app's two
+    // AndroidViewModels (the other is BrowserViewModel) and
     // the bare viewModel() call is the one unproven thing on the
     // launch path — builds #35–#37 crashed on launch with exactly
     // this pattern on Home, and #38 opened once Home got the explicit

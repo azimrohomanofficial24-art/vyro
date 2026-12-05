@@ -80,7 +80,19 @@ class ChunkedDownloader(
         val chunkProgress: List<Long>,
     )
 
-    data class ProbeResult(val totalBytes: Long, val supportsRange: Boolean)
+    /**
+     * FAILURE 1 (2026-12-05): [contentType] is the response's
+     * Content-Type (e.g. "video/mp4", "text/html; charset=utf-8", or
+     * null when the server sends none). The repository fails fast when
+     * it is text/html or application/json — an HTML error page served
+     * with HTTP 200 + Content-Length used to download byte-exactly and
+     * only fail later at merge time, and then poison every retry.
+     */
+    data class ProbeResult(
+        val totalBytes: Long,
+        val supportsRange: Boolean,
+        val contentType: String? = null,
+    )
 
     /**
      * STAGE C (audit 3.1): the server answered a Range request with 200
@@ -127,7 +139,7 @@ class ChunkedDownloader(
                 if (resp.isSuccessful) {
                     val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                     val ranges = resp.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
-                    if (total > 0) return ProbeResult(total, ranges)
+                    if (total > 0) return ProbeResult(total, ranges, resp.header("Content-Type"))
                 }
             }
         }
@@ -146,12 +158,12 @@ class ChunkedDownloader(
                 // the Accept-Ranges advertisement.
                 val total = contentRange.substringAfterLast('/').toLongOrNull()
                     ?: resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                return ProbeResult(total, true)
+                return ProbeResult(total, true, resp.header("Content-Type"))
             }
             // 200 to a Range GET: the server ignores Range — single-stream
             // only (no resume possible without Range; see download()).
             val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-            return ProbeResult(total, false)
+            return ProbeResult(total, false, resp.header("Content-Type"))
         }
     }
 

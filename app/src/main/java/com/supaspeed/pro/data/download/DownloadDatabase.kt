@@ -53,6 +53,15 @@ data class DownloadTaskEntity(
     val speedBytesPerSec: Long = 0,
     val etaSeconds: Long = -1,
     val error: String? = null,
+    /**
+     * FAILURE 1 (2026-12-05): the app version that produced the
+     * failure ([BuildConfig.VERSION_NAME], e.g. "1.3.5"). Stamped in
+     * the runDownload catch block / failFinished alongside the FAILED
+     * status, so the Failed row can show whether the task failed on
+     * an old build. Blank ("") for rows that failed before this
+     * column existed — the UI hides the tag then.
+     */
+    val failedVersion: String = "",
     val cookies: String? = null,
     val chunkJson: String? = null,
     val audioDirectUrl: String = "",
@@ -176,6 +185,11 @@ interface DownloadTaskDao {
     @Query("UPDATE download_tasks SET status = :status, error = :error WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String, error: String? = null)
 
+    /** FAILURE 1 (2026-12-05): stamps the app version that produced a
+     *  failure, next to the FAILED status (see updateStatus callers). */
+    @Query("UPDATE download_tasks SET failedVersion = :version WHERE id = :id")
+    suspend fun updateFailedVersion(id: Long, version: String)
+
     @Query("UPDATE download_tasks SET directUrl = :directUrl, formatId = :formatId, qualityLabel = :qualityLabel, fileName = :fileName, filePath = :filePath, totalBytes = :total, audioDirectUrl = :audioDirectUrl, audioFormatId = :audioFormatId, audioTotalBytes = :audioTotalBytes WHERE id = :id")
     suspend fun updateResolved(
         id: Long,
@@ -201,7 +215,7 @@ interface DownloadTaskDao {
     suspend fun deleteById(id: Long)
 }
 
-@Database(entities = [DownloadTaskEntity::class], version = 3, exportSchema = false)
+@Database(entities = [DownloadTaskEntity::class], version = 4, exportSchema = false)
 abstract class DownloadDatabase : RoomDatabase() {
     abstract fun downloadTaskDao(): DownloadTaskDao
 
@@ -217,6 +231,17 @@ abstract class DownloadDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * FAILURE 1 (2026-12-05): v3 -> v4 adds the failed-version
+         * stamp. Same pattern as v2 -> v3: a real migration, existing
+         * rows keep everything and get "" (no version known).
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN failedVersion TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var instance: DownloadDatabase? = null
 
@@ -226,7 +251,7 @@ abstract class DownloadDatabase : RoomDatabase() {
                     context.applicationContext,
                     DownloadDatabase::class.java,
                     "supaspeed_downloads.db",
-                ).addMigrations(MIGRATION_2_3).fallbackToDestructiveMigration().build().also { instance = it }
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4).fallbackToDestructiveMigration().build().also { instance = it }
             }
     }
 }

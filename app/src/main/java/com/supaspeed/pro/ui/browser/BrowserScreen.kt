@@ -131,7 +131,23 @@ import kotlinx.coroutines.launch
 fun BrowserScreen(
     onDownloadVideo: (videoUrl: String, cookies: String?) -> Unit,
     initialUrl: String? = null,
-    viewModel: BrowserViewModel = viewModel(),
+    // FAILURE 2 (2026-12-05): explicit factory, same as HomeScreen
+    // (round 12) and ExploreScreen (Stage B2). BrowserViewModel is an
+    // AndroidViewModel — it has no no-arg constructor, so the bare
+    // viewModel() call threw at composition and the app closed the
+    // moment any navigation reached the "browser" route (Explore site
+    // tile, Profile "Sign in", any browser icon). Building it here
+    // with the Application, exactly like Home/Explore, removes it.
+    // The factory stays the default parameter value so MainActivity's
+    // existing call (onDownloadVideo + initialUrl only) is unchanged.
+    viewModel: BrowserViewModel = run {
+        val ctx = LocalContext.current
+        viewModel(factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                BrowserViewModel(ctx.applicationContext as android.app.Application) as T
+        })
+    },
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()

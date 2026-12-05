@@ -118,6 +118,17 @@ object MediaMerger {
         if (!audioFile.exists() || audioFile.length() <= 0) {
             return Result.Failure("audio file is missing")
         }
+        // FAILURE 1 (2026-12-05): sniff the part files BEFORE probing.
+        // An HTML error page downloaded as the "video" part used to
+        // reach ffprobe, which failed with the generic "probe failed"
+        // line and hid the real cause (sign-in required / link expired).
+        // A file that is definitely not media fails fast here with a
+        // distinct, honest message; UNKNOWN kinds still go to ffprobe,
+        // which is the authority on real media.
+        MediaSniffer.notMediaReason(MediaSniffer.sniff(videoFile), "video")
+            ?.let { return Result.Failure(it) }
+        MediaSniffer.notMediaReason(MediaSniffer.sniff(audioFile), "audio")
+            ?.let { return Result.Failure(it) }
         // Probe the inputs first: a file without the expected stream
         // layout fails here with a specific message, instead of ffmpeg
         // failing later on "-map 0:v:0" with a generic error. The probed

@@ -14,8 +14,8 @@ android {
         applicationId = "com.supaspeed.pro"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.3.5"
+        versionCode = 12
+        versionName = "1.3.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // ROUND 10 fix 3 (2026-12-05 ~02:05): the arm64-only build
         // (#35, 42.8 MB) CRASHES on launch on his phone — it opens
@@ -54,6 +54,11 @@ android {
 
     buildFeatures {
         compose = true
+        // FAILURE 1 (2026-12-05): BuildConfig.VERSION_NAME stamps the
+        // app version onto failed downloads (DownloadRepository), so
+        // the Failed row shows which build a failure came from. AGP
+        // 8+ does not generate BuildConfig by default.
+        buildConfig = true
     }
 
     packaging {
