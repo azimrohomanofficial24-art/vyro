@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- STAGE F (audit §2.5 P0, item 11): auto-backup exclusions.
+     Auto-backup (android:allowBackup="true") would otherwise copy these
+     files to the user's Google Drive backup, where session cookies and
+     the vault PIN hash do not belong.
+       - Room download database (+ WAL/SHM sidecars): task rows carry
+         raw session cookies (task.cookies).
+       - files/cookies/: the per-host CookieStore (session cookies).
+       - files/datastore/: DataStore files — settings hold the vault PIN
+         hash (SHA-256), Watch Later holds the saved list.
+     Everything else still backs up as before. -->
+<full-backup-content>
+    <exclude domain="database" path="supaspeed_downloads.db" />
+    <exclude domain="database" path="supaspeed_downloads.db-wal" />
+    <exclude domain="database" path="supaspeed_downloads.db-shm" />
+    <exclude domain="file" path="cookies" />
+    <exclude domain="file" path="datastore" />
+</full-backup-content>

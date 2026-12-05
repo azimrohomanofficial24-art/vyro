@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.supaspeed.pro.data.cookies.CookieStore
 import com.supaspeed.pro.data.model.VideoFormatInfo
 import com.supaspeed.pro.data.model.VideoInfo
 import com.supaspeed.pro.data.ytdlp.YtDlpBridge
@@ -60,6 +61,10 @@ class DownloadRepository private constructor(context: Context) {
     private val settingsRepo = SettingsRepository(appContext)
     private val bridge = YtDlpBridge()
     private val downloader = ChunkedDownloader()
+    // STAGE F (audit §2.5 P0, item 11): per-host cookie store — the
+    // browser session survives restarts without one host's cookies ever
+    // being sent to another host.
+    private val cookieStore = CookieStore(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** All tasks, newest first — the Downloads screen observes this. */
@@ -195,6 +200,13 @@ class DownloadRepository private constructor(context: Context) {
             filePath = File(dir, DownloadPaths.sanitizeFileName(video.title, "mp4")).path,
             cookies = cookies,
         )
+        // STAGE F: persist the browser session cookies under the video
+        // URL's host, so a signed-in session survives restart. The Room
+        // row keeps its own copy (task.cookies) as the fallback for
+        // already-enqueued tasks.
+        if (!cookies.isNullOrBlank()) {
+            cookieStore.save(CookieStore.hostOf(video.videoUrl), cookies)
+        }
         return enqueuePlaceholder(placeholder)
     }
 
@@ -473,6 +485,11 @@ class DownloadRepository private constructor(context: Context) {
         // downloading — the old resume state is then invalid and reset
         // after the probe.
         var pendingFormatReset = false
+        // STAGE F: host-scoped cookies for the resolve step. The stored
+        // cookies for the page's host win; task.cookies is the fallback
+        // for rows enqueued before the per-host store existed (their
+        // cookies were captured from this same page URL at enqueue time).
+        val resolveCookies = cookiesForUrl(task.webpageUrl) ?: task.cookies
         try {
             // ---- 1. Resolve the real media URLs. ----
             // STAGE C (audit 3.4): the Round-10 re-resolve was DEAD CODE —
@@ -486,7 +503,7 @@ class DownloadRepository private constructor(context: Context) {
             var audioUrl = task.audioDirectUrl
             if (task.directUrl.isBlank()) {
                 dao.updateStatus(taskId, DownloadStatus.DOWNLOADING.name)
-                val info = bridge.resolveUrl(task.webpageUrl, task.cookies)
+                val info = bridge.resolveUrl(task.webpageUrl, resolveCookies)
                 val plan = resolvePlan(info, task.formatId)
                     ?: throw IllegalStateException("No downloadable format found for this video")
                 // STAGE C (audit 3.14): reuse the directory pinned at
@@ -535,7 +552,7 @@ class DownloadRepository private constructor(context: Context) {
                 // from zero. YouTube's direct URLs expire after a few
                 // hours, so the stored ones are unusable by now.
                 dao.updateStatus(taskId, DownloadStatus.DOWNLOADING.name)
-                val info = bridge.resolveUrl(task.webpageUrl, task.cookies)
+                val info = bridge.resolveUrl(task.webpageUrl, resolveCookies)
                 val plan = reResolvePlan(info, task)
                     ?: throw IllegalStateException("No downloadable format found for this video")
                 val primary = when (plan) {
@@ -585,6 +602,15 @@ class DownloadRepository private constructor(context: Context) {
                 audioUrl = task.audioDirectUrl
             }
             val needsMerge = audioUrl.isNotBlank()
+            // STAGE F: cookies for the media URLs themselves are looked
+            // up per URL host — a stored entry is sent ONLY to a URL
+            // whose own host matches it. In practice the direct media
+            // URLs live on a CDN host (e.g. googlevideo.com) that has no
+            // stored cookies, so no cookies are sent there; the signed
+            // direct URLs yt-dlp returns do not need them. Host A's
+            // cookies are never sent to host B.
+            val videoCookies = cookiesForUrl(task.directUrl)
+            val audioCookies = if (audioUrl.isNotBlank()) cookiesForUrl(audioUrl) else null
             var finalFile = File(task.filePath)
 
             // ---- 2. Probe + 3. Download, with back-off retries. ----
@@ -601,11 +627,11 @@ class DownloadRepository private constructor(context: Context) {
             while (true) {
                 try {
                     // Probe size + Range support (video, and audio when merging).
-                    val vp = downloader.probe(task.directUrl, task.cookies)
+                    val vp = downloader.probe(task.directUrl, videoCookies)
                     if (vp.totalBytes <= 0) {
                         throw IllegalStateException("Could not read the file size from the server")
                     }
-                    val ap = if (needsMerge) downloader.probe(audioUrl, task.cookies) else null
+                    val ap = if (needsMerge) downloader.probe(audioUrl, audioCookies) else null
                     if (needsMerge && (ap == null || ap.totalBytes <= 0)) {
                         throw IllegalStateException("Could not read the audio size from the server")
                     }
@@ -665,9 +691,9 @@ class DownloadRepository private constructor(context: Context) {
                     // Download (video + audio in parallel when merging).
                     val cap = if (speedUnlimited) 0L else SPEED_CAP_LIMITED_BYTES_PER_SEC
                     if (needsMerge) {
-                        chunkLists = downloadMerged(task, audioUrl, vp, ap!!, cap)
+                        chunkLists = downloadMerged(task, audioUrl, vp, ap!!, cap, videoCookies, audioCookies)
                     } else {
-                        downloadSingle(task, vp, cap)
+                        downloadSingle(task, vp, cap, videoCookies)
                         chunkLists = null
                     }
                     break
@@ -866,6 +892,9 @@ class DownloadRepository private constructor(context: Context) {
         task: DownloadTaskEntity,
         probe: ChunkedDownloader.ProbeResult,
         speedCapBytesPerSec: Long,
+        // STAGE F: host-scoped cookies for this stream's URL (never
+        // task.cookies raw — that would send another host's session here).
+        cookies: String?,
     ): List<Long> {
         val partFile = File(task.filePath + PART_SUFFIX)
         // STAGE C (audit 3.4/3.11): resume only from progress the part
@@ -877,7 +906,7 @@ class DownloadRepository private constructor(context: Context) {
         try {
             return downloader.download(
                 url = task.directUrl,
-                cookies = task.cookies,
+                cookies = cookies,
                 destFile = partFile,
                 totalBytes = probe.totalBytes,
                 supportsRange = probe.supportsRange,
@@ -930,6 +959,10 @@ class DownloadRepository private constructor(context: Context) {
         videoProbe: ChunkedDownloader.ProbeResult,
         audioProbe: ChunkedDownloader.ProbeResult,
         speedCapBytesPerSec: Long,
+        // STAGE F: host-scoped cookies, one per stream URL (see
+        // downloadSingle — never task.cookies raw).
+        videoCookies: String?,
+        audioCookies: String?,
     ): Pair<List<Long>, List<Long>> = coroutineScope {
         val videoPart = File(task.filePath + VIDEO_PART_SUFFIX)
         val audioPart = File(task.filePath + AUDIO_PART_SUFFIX)
@@ -975,7 +1008,7 @@ class DownloadRepository private constructor(context: Context) {
             val videoChunks = async {
                 downloader.download(
                     url = task.directUrl,
-                    cookies = task.cookies,
+                    cookies = videoCookies,
                     destFile = videoPart,
                     totalBytes = videoProbe.totalBytes,
                     supportsRange = videoProbe.supportsRange,
@@ -990,7 +1023,7 @@ class DownloadRepository private constructor(context: Context) {
             val audioChunks = async {
                 downloader.download(
                     url = audioUrl,
-                    cookies = task.cookies,
+                    cookies = audioCookies,
                     destFile = audioPart,
                     totalBytes = audioProbe.totalBytes,
                     supportsRange = audioProbe.supportsRange,
@@ -1085,6 +1118,15 @@ class DownloadRepository private constructor(context: Context) {
      */
     private fun pinnedDirFor(task: DownloadTaskEntity): File =
         File(task.filePath).parentFile ?: DownloadPaths.downloadDir(appContext)
+
+    /**
+     * STAGE F (audit §2.5 P0, item 11): host-scoped cookie lookup.
+     * Returns the stored cookies for [url]'s host only — or null when
+     * nothing was stored for that host or the entry expired. A host's
+     * cookies are never returned for another host's URL.
+     */
+    private suspend fun cookiesForUrl(url: String): String? =
+        CookieStore.hostOf(url)?.let { cookieStore.load(it) }
 
     /**
      * STAGE C (audit 3.4/3.11): validates persisted per-chunk progress

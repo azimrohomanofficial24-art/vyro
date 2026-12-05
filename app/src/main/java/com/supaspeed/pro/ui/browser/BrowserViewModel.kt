@@ -1,8 +1,10 @@
 package com.supaspeed.pro.ui.browser
 
+import android.app.Application
 import android.webkit.CookieManager
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.supaspeed.pro.data.cookies.CookieStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,10 +37,17 @@ private val VIDEO_URL_PATTERNS = listOf(
     "watch?v=", "/shorts/", "/reel", "/reels/", "/video/", "/watch/", "/status/",
 )
 
-class BrowserViewModel : ViewModel() {
+class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
+
+    // STAGE F (audit §2.5 P0, item 11): per-host cookie store, so a
+    // signed-in session survives an app restart. AndroidViewModel (not
+    // ViewModel) so the store gets an application Context with no
+    // factory change — the default viewModel() factory constructs
+    // AndroidViewModels.
+    private val cookieStore = CookieStore(application.applicationContext)
 
     fun onUrlChanged(url: String, canGoBack: Boolean) {
         val detected = if (VIDEO_URL_PATTERNS.any { url.contains(it) }) url else null
@@ -87,9 +96,22 @@ class BrowserViewModel : ViewModel() {
         _uiState.value = _uiState.value.copy(history = emptyList())
     }
 
-    /** Returns the WebView cookies for [url] so a signed-in download can reuse the user's session. */
-    fun cookiesFor(url: String): String? =
-        CookieManager.getInstance().getCookie(url)
+    /**
+     * Returns the WebView cookies for [url] so a signed-in download can reuse the user's session.
+     * STAGE F: also persists them under the URL's host in the per-host
+     * [CookieStore] (fire-and-forget on viewModelScope — the return value
+     * is unchanged), so the session survives an app restart. A fresh
+     * save refreshes the entry's 7-day TTL.
+     */
+    fun cookiesFor(url: String): String? {
+        val cookies = CookieManager.getInstance().getCookie(url)
+        if (!cookies.isNullOrBlank()) {
+            viewModelScope.launch {
+                cookieStore.save(CookieStore.hostOf(url), cookies)
+            }
+        }
+        return cookies
+    }
 
     /** True when the site currently has any cookie — i.e. the user signed in on the official site in this WebView. */
     fun isSignedIn(url: String): Boolean = !cookiesFor(url).isNullOrBlank()
