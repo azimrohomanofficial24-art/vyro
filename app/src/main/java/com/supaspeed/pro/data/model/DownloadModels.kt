@@ -51,6 +51,13 @@ data class VideoInfo(
     /** Human label such as "3 days ago" or "12 Nov 2025". Empty when unknown. */
     val uploadDateLabel: String,
     val formats: List<VideoFormatInfo> = emptyList(),
+    /** STAGE B: playlist reporting — a playlist URL is reported, not
+     *  silently collapsed to its first video. */
+    val isPlaylist: Boolean = false,
+    val playlistCount: Int = 0,
+    val playlistTitle: String = "",
+    /** Platform from URL detection (youtube/facebook/…/unknown). */
+    val platform: String = "",
 ) {
     /** Best combined (audio+video) MP4 stream at or below [maxHeight]; 0 = best available. */
     fun bestVideoFormat(maxHeight: Int = 0, preferExt: String = "mp4"): VideoFormatInfo? {
