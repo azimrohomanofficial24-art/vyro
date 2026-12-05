@@ -14,8 +14,8 @@ android {
         applicationId = "com.supaspeed.pro"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.3.4"
+        versionCode = 11
+        versionName = "1.3.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // ROUND 10 fix 3 (2026-12-05 ~02:05): the arm64-only build
         // (#35, 42.8 MB) CRASHES on launch on his phone — it opens

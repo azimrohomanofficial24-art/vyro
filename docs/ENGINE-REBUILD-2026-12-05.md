@@ -392,18 +392,130 @@ failure; low-storage message; duplicate enqueue; orphan sweep on
 startup; service stays foreground during a long merge;
 notification percent never >100%).
 
-### Remaining stages
+### Stage F — cross-cutting (v1.3.3 + v1.3.4, DONE)
 
-- **Stage F** — cross-cutting: per-host cookie persistence with
-  expiry (audit item 11); structured logging + startup health
-  check; DataStore corruption fallback; `fallbackToDestructiveMigration`
-  wipes task history on schema bump; dead-code removal (audit §9);
-  `targetSdk`/`compileSdk` bump when the build allows.
-- **Phase 6 stress test** — concurrency, large files, network
-  failures, retries, cancellation, memory, extraction reliability,
-  cleanup (Python parts locally; Kotlin/Android via CI + on-device).
+**F1 — structured logging + startup health check (v1.3.3, commit e1598fd).**
+New `VyroLog.kt` (`com.supaspeed.pro.util`): one-line structured events
+(`VYRO/<module>`, `key=value`, URLs reduced to host only), 50-event
+breadcrumb ring buffer. Wired into `YtDlpBridge` (extract attempts/ok/fail
+with error code), `ChunkedDownloader` (probe/download/retry/fail; pause
+rethrows `CancellationException` before the fail log),
+`MediaMerger` (merge start/ok/fail), `DownloadRepository` (job-state
+transitions). Startup health check in `SupaspeedApp`: Python start, yt-dlp
+import+version, real ffmpeg `-version` return-code check, real download-dir
+probe-file writability — on `Dispatchers.IO` after a 2 s delay, never
+blocking launch; breadcrumbs now written into the crash log (both copies).
+**Known tension (honest):** Round 11 removed splash-time Python warm-up
+because eager Chaquopy start was the launch-close suspect; this health
+check starts Python eagerly again (mitigated: 2 s delay + background
+thread; `DownloadRepository` already starts Python at launch when queued
+downloads exist). If the launch-close returns on-device, this is a
+suspect — reverting is a one-line call removal.
+
+**F2 — DataStore corruption fallback (v1.3.3).** `.catch {}` on
+`SettingsRepository` and `WatchLaterRepository` DataStore flows —
+`IOException` → emit defaults/empty set; other exceptions still throw.
+`WatchLater.toggle()` now atomic (single `edit{}`); cap
+`MAX_WATCH_LATER_ITEMS = 200` with oldest-drop. Records had no
+ordering, so `encode()` appends a 10th saved-at field; old 9-field
+records still decode (count as oldest).
+
+**F3 — dead code (v1.3.3).** Deleted `DownloadManagerQueue` (~85 lines)
++ `refreshFromDownloadManager()` + branch from `DownloadsViewModel`
+(callers already all `EngineDownloadQueue`); `extractFormats` alias
+(2 call sites → `resolveUrl`), `callText`, `bestStreamUrl()`,
+`SpeedTracker.totalBytes`, unused DAO methods `getCompletedFlow` /
+`deleteAllCompleted`, orphaned `lastBytes` field. Share URL fixed:
+stale `https://supaspeed.pro` → the repo's real public URL
+`https://github.com/azimrohomanofficial24-art/vyro`
+(`SettingsScreen.kt:270`). Note: `mailto:support@supaspeed.pro`
+remains at `SettingsScreen.kt:257` — a support email, unverified
+domain, left as is.
+
+**F-cookie — per-host cookie persistence + backup exclusion (v1.3.4,
+commit a06a8c8).** New `CookieStore` (`data/cookies`): one JSON file
+per host under `files/cookies/`, `{"host","cookies","capturedAt"}`,
+temp-file+rename writes, SHA-256-suffixed filenames, exact-match hosts
+only, 7-day capture-based TTL. `DownloadRepository` saves cookies
+under the video URL's host at enqueue; resolve uses
+`cookiesForUrl(webpageUrl) ?: task.cookies`; probe/download use
+per-URL lookups — media-CDN hosts get no cookies. `BrowserViewModel`
+is now `AndroidViewModel` and persists on every `cookiesFor` call
+(refreshing TTL). Python side already host-scoped (`_ydl_opts`,
+YouTube hosts only) — verified, no change. Backup rules
+(`res/xml/backup_rules.xml`, referenced from the manifest) exclude
+the Room DB (+wal/shm), `files/cookies/`, `files/datastore/` (vault
+PIN hash) from auto-backup.
+
+**F-SDK — BLOCKED, no change (audit item 25).** `compileSdk`/`targetSdk`
+stay 34. Chaquopy 16.1.0 does not support the 16 KB page-size
+requirement that comes with targeting API 35 (full 16 KB support for
+the Chaquopy runtime arrived only in 17.0.0, 2025-12-01; 16.1.0 only
+aligns the stub libraries). Unblocking needs Chaquopy 17.x + AGP
+9.x + Python 3.13+ (Python 3.12+ is 64-bit only, conflicting with the
+current 4-ABI build). Dependency pinning audit: nothing to pin — no
+dynamic versions; everything explicit; yt-dlp already pinned.
+`fallbackToDestructiveMigration` stays as the safety net for unknown
+schema bumps — accepted and documented: a schema change without a
+written migration wipes task history.
+
+### Phase 6 — stress test (DONE, real runs only)
+
+`tests/python/test_stress.py` (plain-python runner, ~37 s):
+**43/43 pass** on the final run (coordinator re-ran independently:
+43/43, exit 0). Concurrency: 8 parallel `resolve_json` (4 videos ×2),
+all succeeded, ids matched their own URLs, 5.9 s total. Network
+failure: TEST-NET/private/loopback URLs → `INVALID_URL` in 0.00 s
+(SSRF guard, never fetched); unresolvable host → `NETWORK_TIMEOUT`
+in 1.62 s; SSRF battery (127.0.0.1, 10.0.0.1, [::1], 192.168.1.1,
+169.254.169.254, `not a url`, `ftp://`) all `INVALID_URL`; bare
+`socket.timeout` → `NETWORK_TIMEOUT`; no raw traceback reaches the
+caller. Reliability: same video 5/5; deleted video `00000000000` →
+exactly `MEDIA_UNAVAILABLE` in 1.2 s, single attempt. Large file
+(local 200 MB, Range server): 4 parallel ranges reassembled with
+sha256 match; resume (50 MB head + Range tail) sha256 match;
+cancellation after 5,242,880 bytes → exact source prefix; stalling
+server raises `TimeoutError` at exactly 5.0 s. Merge (system ffmpeg
+8.1.2, exact MediaMerger patterns): MP4 stream-copy exit 0
+(1280×720 h264 + aac); MKV/Opus fallback exit 0; probe-first mapping
+verified with an audio-first Matroska fixture (stream 1 = video).
+Cleanup: scratch dir empty after all failure/cancel cases.
+Memory: RSS 146.8 → 146.8 MB across the 5× loop (ru_maxrss peak,
+delta +0.0 MB). No bridge bugs found; two first-run failures were
+test bugs, fixed in the test file and re-run to 43/43.
+**Full suite re-run by the coordinator 2026-12-05 ~14:56 +06 (real,
+VM): `test_url_detection.py` 49/49, `test_bridge_live.py` 20/20,
+`test_stress.py` 43/43 — 112/112 total.**
+Honest limits: a true blackhole-TCP timeout could not be induced
+through `resolve_json` (only known-platform hosts are fetched);
+`ru_maxrss` is a peak watermark; yt-dlp writes `ERROR:` lines to
+stderr on failure cases (diagnostic noise, error contract holds).
+
+### Remaining limitations (honest, not hidden)
+
+- **SDK bump blocked** — see F-SDK above (Chaquopy 17.x + AGP 9.x +
+  Python 3.13 needed; Play target-API may already have moved to 36).
+- **Health-check tension** — see F1 above (eager Python start vs
+  Round 11 warm-up removal).
+- **Cookie TTL is capture-based**, not per-cookie (CookieManager
+  strings carry no expiry); `CookieStore.clearAll()`/`clear(host)`
+  not wired to any UI yet (ProfileScreen sign-out doesn't clear the
+  store).
+- **Residuals from Stage D:** `resolvePlan` drops the
+  audioUnknown/audioMissing flags (needs a v3→4 schema change to
+  surface a UI warning); `FormatSheet` callers don't pass resolved
+  `VideoInfo` yet (fallback lists shown, sizes honestly "size
+  unknown"); `Uri.fromFile` still used at `DownloadsScreen.kt:249`
+  and `MainActivity.kt:512,524`.
+- **`fallbackToDestructiveMigration`** wipes task history on any
+  schema bump without a written migration (accepted, documented).
+- **Vault PIN** is an unsalted SHA-256 hash (audit §7); salting +
+  stretching, `READ_MEDIA_*` permissions for API 33+, and the
+  `MANAGE_EXTERNAL_STORAGE` policy story are still open.
+- **Kotlin/Android verified by CI only** — no local compile exists;
+  every stage's build result must come from the GitHub Actions runs.
 - **Explore on-device confirmation** — user confirmed on 1.2.9
   (build #40), so the Explore fix is NOT a stale-build issue; still
-  needs the user to confirm on the new build whether tapping Explore
-  works, and whether it crashes or silently does nothing if it
-  still fails.
+  needs the user to confirm on the newest build whether tapping
+  Explore works, and whether it crashes or silently does nothing if
+  it still fails.
