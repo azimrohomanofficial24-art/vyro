@@ -162,9 +162,6 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE status = 'QUEUED' ORDER BY createdAt ASC LIMIT 1")
     suspend fun getNextQueued(): DownloadTaskEntity?
 
-    @Query("SELECT * FROM download_tasks WHERE status = 'COMPLETED' ORDER BY completedAt DESC")
-    fun getCompletedFlow(): Flow<List<DownloadTaskEntity>>
-
     @Query("UPDATE download_tasks SET downloadedBytes = :downloaded, totalBytes = :total, speedBytesPerSec = :speed, etaSeconds = :eta, status = :status, chunkJson = :chunkJson WHERE id = :id")
     suspend fun updateProgress(
         id: Long,
@@ -202,9 +199,6 @@ interface DownloadTaskDao {
 
     @Query("DELETE FROM download_tasks WHERE id = :id")
     suspend fun deleteById(id: Long)
-
-    @Query("DELETE FROM download_tasks WHERE status = 'COMPLETED'")
-    suspend fun deleteAllCompleted()
 }
 
 @Database(entities = [DownloadTaskEntity::class], version = 3, exportSchema = false)

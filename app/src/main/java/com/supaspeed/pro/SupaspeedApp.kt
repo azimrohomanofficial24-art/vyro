@@ -5,9 +5,19 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import androidx.core.content.pm.PackageInfoCompat
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFmpegKitConfig
+import com.arthenica.ffmpegkit.ReturnCode
 import com.supaspeed.pro.data.download.DownloadNotifier
+import com.supaspeed.pro.data.download.DownloadPaths
 import com.supaspeed.pro.data.download.DownloadRepository
 import com.supaspeed.pro.data.ytdlp.YtDlpBridge
+import com.supaspeed.pro.util.VyroLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -29,6 +39,10 @@ class SupaspeedApp : Application() {
         // the foreground-service progress notification can post immediately.
         DownloadNotifier.createChannels(this)
         DownloadRepository.get(this)
+        // STAGE F1 (audit 22/24): engine health check — Python start,
+        // yt-dlp import + version, ffmpeg presence, download-dir
+        // writability. Background thread, never blocks launch.
+        runStartupHealthCheck()
     }
 
     /** Saves the full stack trace of any fatal crash where the user can
@@ -53,6 +67,8 @@ class SupaspeedApp : Application() {
                     appendLine("android: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
                     appendLine("abis: ${Build.SUPPORTED_ABIS.joinToString(",")}")
                     appendLine("engine: ${YtDlpBridge.engineState()}")
+                    appendLine("breadcrumbs:")
+                    VyroLog.breadcrumbs().forEach { appendLine(it) }
                     appendLine("thread: ${thread.name}")
                     appendLine(e.stackTraceToString())
                     e.cause?.let { appendLine("Caused by: ${it.stackTraceToString()}") }
@@ -88,5 +104,88 @@ class SupaspeedApp : Application() {
     companion object {
         lateinit var appContext: Context
             private set
+
+        /** STAGE F1: delay before the startup health check touches the
+         *  engine. ROUND 11 removed the splash-time Python warm-up
+         *  because starting Chaquopy during the splash was the prime
+         *  suspect for the launch-close crash — so the check waits
+         *  until the UI is up, then runs on a background thread. */
+        const val STARTUP_HEALTH_CHECK_DELAY_MS = 2_000L
+    }
+
+    private val healthScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * STAGE F1 (audit 22/24): startup health check — Python start,
+     * yt-dlp import + version, ffmpeg presence, download-dir
+     * writability. Runs on [healthScope] (Dispatchers.IO) after a short
+     * delay, so it can never block or slow the launch; every step is
+     * wrapped in runCatching, so a failed check is a log line, never a
+     * crash. Results go through [VyroLog], so they also land in the
+     * crash-log breadcrumbs when the app later dies.
+     */
+    private fun runStartupHealthCheck() {
+        healthScope.launch {
+            delay(STARTUP_HEALTH_CHECK_DELAY_MS)
+            val bridge = YtDlpBridge()
+            // 1. Python start (also runs the bridge's own one-time
+            // health log inside ensurePythonStarted).
+            val pythonOk = runCatching { YtDlpBridge.ensurePythonStarted() }.fold(
+                onSuccess = { true },
+                onFailure = { e ->
+                    VyroLog.event(
+                        "startup", "health_python_fail",
+                        "error" to (e.message?.take(120) ?: e.javaClass.simpleName),
+                    )
+                    false
+                },
+            )
+            VyroLog.event(
+                "startup", "health_python",
+                "ok" to pythonOk, "engine" to YtDlpBridge.engineState(),
+            )
+            // 2. yt-dlp import + version (no network).
+            val health = runCatching { bridge.healthCheck() }.getOrNull()
+            if (health != null) {
+                VyroLog.event(
+                    "startup", "health_ytdlp",
+                    "version" to health.ytDlpVersion,
+                    "bridge_ok" to health.bridgeOk,
+                    "extractors" to health.extractorCount,
+                    "youtube_ok" to health.youtubeExtractorOk,
+                )
+            } else {
+                VyroLog.event("startup", "health_ytdlp_fail")
+            }
+            // 3. ffmpeg presence: a real "-version" run proves the
+            // native library loads on this ABI. getVersion() alone is
+            // a Java-side constant and would not catch a missing .so.
+            val ffmpegVersion = runCatching { FFmpegKitConfig.getVersion() }.getOrNull()
+            val ffmpegOk = runCatching {
+                FFmpegKit.execute("-version").returnCode
+                    ?.let { ReturnCode.isSuccess(it) } == true
+            }.getOrDefault(false)
+            VyroLog.event(
+                "startup", "health_ffmpeg",
+                "present" to ffmpegOk, "version" to (ffmpegVersion ?: "unknown"),
+            )
+            // 4. Download dir writable: a real probe-file write, not
+            // just canWrite() (which can lie on scoped storage).
+            val dir = DownloadPaths.downloadDir(this@SupaspeedApp).apply { mkdirs() }
+            val dirWritable = runCatching {
+                val probeFile = File(dir, ".vyro-healthcheck")
+                val created = probeFile.createNewFile()
+                if (created) probeFile.delete()
+                dir.exists() && dir.canWrite() && created
+            }.getOrDefault(false)
+            VyroLog.event(
+                "startup", "health_storage", "dir" to dir.path, "writable" to dirWritable,
+            )
+            VyroLog.event(
+                "startup", "health_done",
+                "python" to pythonOk, "ytdlp" to (health?.bridgeOk ?: false),
+                "ffmpeg" to ffmpegOk, "storage" to dirWritable,
+            )
+        }
     }
 }

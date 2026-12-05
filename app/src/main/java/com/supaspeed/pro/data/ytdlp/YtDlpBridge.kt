@@ -5,6 +5,7 @@ import com.chaquo.python.android.AndroidPlatform
 import com.supaspeed.pro.SupaspeedApp
 import com.supaspeed.pro.data.model.VideoFormatInfo
 import com.supaspeed.pro.data.model.VideoInfo
+import com.supaspeed.pro.util.VyroLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -259,19 +260,30 @@ class YtDlpBridge {
     suspend fun resolveUrl(url: String, cookies: String? = null): VideoInfo =
         withContext(Dispatchers.IO) {
             ensurePythonStarted()
-            val json = callJsonWithRetry("resolve_json", url, cookies)
-            val obj = JSONObject(json)
-            val formats = obj.optJSONArray("formats")?.let { parseFormats(it) } ?: emptyList()
-            parseVideo(obj, formats)
+            val host = VyroLog.urlHost(url)
+            VyroLog.event("ytdlp", "extract_attempt", "host" to host, "method" to "resolve_json")
+            try {
+                val json = callJsonWithRetry("resolve_json", url, cookies)
+                val obj = JSONObject(json)
+                val formats = obj.optJSONArray("formats")?.let { parseFormats(it) } ?: emptyList()
+                val info = parseVideo(obj, formats)
+                VyroLog.event(
+                    "ytdlp", "extract_ok", "host" to host,
+                    "formats" to info.formats.size, "platform" to info.platform,
+                )
+                info
+            } catch (e: Exception) {
+                VyroLog.event(
+                    "ytdlp", "extract_fail", "host" to host,
+                    "code" to parseEngineError(e).code,
+                )
+                throw e
+            }
         }
-
-    /** Same as [resolveUrl]; kept as a separate name for the engine. */
-    suspend fun extractFormats(url: String, cookies: String? = null): VideoInfo =
-        resolveUrl(url, cookies)
 
     suspend fun ytDlpVersion(): String = withContext(Dispatchers.IO) {
         ensurePythonStarted()
-        runCatching { callText("version") }.getOrDefault("unknown")
+        runCatching { callJson("version") }.getOrDefault("unknown")
     }
 
     private fun callJson(method: String, vararg args: Any?): String {
@@ -304,8 +316,6 @@ class YtDlpBridge {
             callJson(method, *args)
         }
     }
-
-    private fun callText(method: String, vararg args: Any?): String = callJson(method, *args)
 
     private fun parseVideo(obj: JSONObject, formats: List<VideoFormatInfo>): VideoInfo {
         val thumb = obj.optString("thumbnail", "")

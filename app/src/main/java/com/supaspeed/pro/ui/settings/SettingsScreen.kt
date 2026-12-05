@@ -267,7 +267,7 @@ fun SettingsScreen(
             onClick = {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "Try VYRO — fast video downloader: https://supaspeed.pro")
+                    putExtra(Intent.EXTRA_TEXT, "Try VYRO — fast video downloader: https://github.com/azimrohomanofficial24-art/vyro")
                 }
                 context.startActivity(Intent.createChooser(intent, "Share VYRO"))
             },

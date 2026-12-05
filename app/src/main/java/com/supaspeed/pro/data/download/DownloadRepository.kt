@@ -10,6 +10,7 @@ import com.supaspeed.pro.data.model.VideoInfo
 import com.supaspeed.pro.data.ytdlp.YtDlpBridge
 import com.supaspeed.pro.settings.SettingsRepository
 import com.supaspeed.pro.ui.components.VideoItem
+import com.supaspeed.pro.util.VyroLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -200,7 +201,13 @@ class DownloadRepository private constructor(context: Context) {
     private suspend fun enqueuePlaceholder(task: DownloadTaskEntity): Long {
         // Insert on the caller's coroutine (suspend DAO) — no runBlocking.
         val id = runCatching { dao.insert(task) }.getOrElse { -1L }
-        if (id > 0) kickQueue()
+        if (id > 0) {
+            VyroLog.event(
+                "repository", "enqueue", "id" to id,
+                "label" to task.qualityLabel, "title" to task.title.take(60),
+            )
+            kickQueue()
+        }
         return id
     }
 
@@ -255,6 +262,7 @@ class DownloadRepository private constructor(context: Context) {
                     task.statusEnum == DownloadStatus.QUEUED
                 ) {
                     dao.updateStatus(id, DownloadStatus.PAUSED.name)
+                    VyroLog.event("repository", "pause", "id" to id)
                 }
             }
         }
@@ -292,6 +300,7 @@ class DownloadRepository private constructor(context: Context) {
                 }
                 dao.updateRetryCount(id, 0)
                 dao.updateStatus(id, DownloadStatus.QUEUED.name)
+                VyroLog.event("repository", "resume", "id" to id)
             }
             kickQueue()
         }
@@ -323,6 +332,7 @@ class DownloadRepository private constructor(context: Context) {
             deleteTempFiles(task)
             File(task.filePath).delete()
             dao.deleteById(id)
+            VyroLog.event("repository", "cancel", "id" to id)
         }
     }
 
@@ -457,6 +467,7 @@ class DownloadRepository private constructor(context: Context) {
 
     private suspend fun runDownload(taskId: Long) {
         var task = dao.getById(taskId) ?: return
+        VyroLog.event("repository", "start", "id" to taskId, "title" to task.title.take(60))
         // STAGE C (audit 3.4): set on the first loop iteration when the
         // re-resolve below picked a different format than the task was
         // downloading — the old resume state is then invalid and reset
@@ -475,7 +486,7 @@ class DownloadRepository private constructor(context: Context) {
             var audioUrl = task.audioDirectUrl
             if (task.directUrl.isBlank()) {
                 dao.updateStatus(taskId, DownloadStatus.DOWNLOADING.name)
-                val info = bridge.extractFormats(task.webpageUrl, task.cookies)
+                val info = bridge.resolveUrl(task.webpageUrl, task.cookies)
                 val plan = resolvePlan(info, task.formatId)
                     ?: throw IllegalStateException("No downloadable format found for this video")
                 // STAGE C (audit 3.14): reuse the directory pinned at
@@ -524,7 +535,7 @@ class DownloadRepository private constructor(context: Context) {
                 // from zero. YouTube's direct URLs expire after a few
                 // hours, so the stored ones are unusable by now.
                 dao.updateStatus(taskId, DownloadStatus.DOWNLOADING.name)
-                val info = bridge.extractFormats(task.webpageUrl, task.cookies)
+                val info = bridge.resolveUrl(task.webpageUrl, task.cookies)
                 val plan = reResolvePlan(info, task)
                     ?: throw IllegalStateException("No downloadable format found for this video")
                 val primary = when (plan) {
@@ -711,6 +722,7 @@ class DownloadRepository private constructor(context: Context) {
                     task.id, mergingBytes, totalBytes, 0, 0,
                     DownloadStatus.MERGING.name, chunkJson(videoChunks),
                 )
+                VyroLog.event("repository", "merge_start", "id" to task.id)
                 dao.updateAudioChunks(task.id, chunkJson(audioChunks))
                 // STAGE C (audit 3.15): the merge writes a second copy of
                 // the whole file — it needs ~2x the output size free.
@@ -748,6 +760,7 @@ class DownloadRepository private constructor(context: Context) {
                 }
                 when (merged) {
                     is MediaMerger.Result.Success -> {
+                        VyroLog.event("repository", "merge_ok", "id" to task.id)
                         if (outFile.exists()) outFile.delete()
                         if (!outTmp.renameTo(outFile)) {
                             outTmp.copyTo(outFile, overwrite = true)
@@ -822,6 +835,11 @@ class DownloadRepository private constructor(context: Context) {
             throw e
         } catch (e: Exception) {
             val message = e.message ?: "Download failed"
+            VyroLog.event(
+                "repository", "fail", "id" to taskId,
+                "code" to YtDlpBridge.parseEngineError(e).code,
+                "error" to message.take(120),
+            )
             dao.updateStatus(taskId, DownloadStatus.FAILED.name, message)
             if (notificationsEnabled) {
                 DownloadNotifier.showFailed(appContext, task, message)
@@ -1021,12 +1039,14 @@ class DownloadRepository private constructor(context: Context) {
         }
         dao.updateRetryCount(task.id, 0)
         dao.markCompleted(task.id, file.length(), total, System.currentTimeMillis())
+        VyroLog.event("repository", "complete", "id" to task.id, "bytes" to file.length())
         if (notificationsEnabled) {
             DownloadNotifier.showCompleted(appContext, task)
         }
     }
 
     private suspend fun failFinished(task: DownloadTaskEntity, reason: String) {
+        VyroLog.event("repository", "fail", "id" to task.id, "reason" to reason.take(120))
         dao.updateStatus(task.id, DownloadStatus.FAILED.name, reason)
         if (notificationsEnabled) {
             DownloadNotifier.showFailed(appContext, task, reason)

@@ -1,9 +1,6 @@
 package com.supaspeed.pro.ui.downloads
 
-import android.app.DownloadManager
-import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.supaspeed.pro.SupaspeedApp
@@ -50,13 +47,14 @@ data class FailedDownload(
 
 /**
  * Minimal queue interface (per task brief). The download-engine agent's
- * `com.supaspeed.pro.data.download.DownloadRepository` should be adapted to
- * this interface when it lands — it adds byte-range pause/resume. Until then
- * [DownloadManagerQueue] below is the real implementation: it enqueues
- * through Android's DownloadManager into /Download/VYRO, honours the
- * user's Wi-Fi/mobile-data and speed settings via the request flags, and
- * polls real progress. Pause stops the download and keeps the entry so
- * Resume re-enqueues it (system DownloadManager has no true pause).
+ * `com.supaspeed.pro.data.download.DownloadRepository` is adapted to
+ * this interface — it adds byte-range pause/resume. The engine-backed
+ * [com.supaspeed.pro.data.download.EngineDownloadQueue] is the only
+ * implementation: it enqueues through the chunked engine into
+ * /Download/VYRO, honours the user's Wi-Fi/mobile-data and speed
+ * settings, and reports real progress. (The old system-DownloadManager
+ * implementation was removed: its pause was only stop-and-re-enqueue,
+ * and no caller used it anymore.)
  */
 interface DownloadQueue {
     // STAGE C (audit 3.16): suspend — the engine enqueue does a Room
@@ -68,92 +66,6 @@ interface DownloadQueue {
     fun deleteCompleted(id: Long)
     fun localUri(id: Long): Uri?
     fun downloadedFile(id: Long): File?
-}
-
-class DownloadManagerQueue(private val context: Context) : DownloadQueue {
-    private val dm: DownloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-    private val metaPrefs = context.getSharedPreferences("supaspeed_download_meta", Context.MODE_PRIVATE)
-
-    // STAGE C (audit 3.16): the DownloadManager call itself is synchronous,
-    // so the suspend override delegates to the plain enqueueNow() below.
-    override suspend fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long =
-        enqueueNow(video, formatId, qualityLabel, cookies)
-
-    private fun enqueueNow(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long {
-        val request = DownloadManager.Request(Uri.parse(video.videoUrl))
-            .setTitle(video.title)
-            .setDescription("VYRO • $qualityLabel • $formatId")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "VYRO/${sanitize(video.title)}.$formatId")
-            .setAllowedOverMetered(true)
-            .setAllowedOverRoaming(false)
-        if (!cookies.isNullOrBlank()) request.addRequestHeader("Cookie", cookies)
-        val id = dm.enqueue(request)
-        metaPrefs.edit()
-            .putString("title_$id", video.title)
-            .putString("thumb_$id", video.thumbnailUrl)
-            .putString("url_$id", video.videoUrl)
-            .apply()
-        return id
-    }
-
-    override fun pause(id: Long) {
-        // System DownloadManager cannot pause; stopping + keeping metadata is
-        // the real behaviour available here. Resume re-enqueues the same URL.
-        dm.remove(id)
-        metaPrefs.edit().putBoolean("paused_$id", true).apply()
-    }
-
-    override fun resume(id: Long) {
-        val url = metaPrefs.getString("url_$id", null) ?: return
-        val title = metaPrefs.getString("title_$id", "Video") ?: "Video"
-        val thumb = metaPrefs.getString("thumb_$id", "") ?: ""
-        metaPrefs.edit().remove("paused_$id").apply()
-        enqueueNow(VideoItem(id.toString(), title, "", "", "", 0, thumb, url), "mp4", "Best available", null)
-    }
-
-    override fun cancel(id: Long) {
-        dm.remove(id)
-        metaPrefs.edit().remove("paused_$id").apply()
-    }
-
-    override fun deleteCompleted(id: Long) {
-        dm.remove(id)
-        downloadedFile(id)?.delete()
-    }
-
-    override fun localUri(id: Long): Uri? = runCatching { dm.getUriForDownloadedFile(id) }.getOrNull()
-
-    override fun downloadedFile(id: Long): File? {
-        val uri = localUri(id) ?: return null
-        return runCatching { File(uri.path ?: return null) }.getOrNull()?.takeIf { it.exists() }
-    }
-
-    data class DownloadRow(val id: Long, val status: Int, val downloadedBytes: Long, val totalBytes: Long)
-
-    fun queryAll(): List<DownloadRow> {
-        val out = mutableListOf<DownloadRow>()
-        dm.query(DownloadManager.Query())?.use { cursor ->
-            while (cursor.moveToNext()) {
-                out.add(
-                    DownloadRow(
-                        id = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)),
-                        status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
-                        downloadedBytes = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
-                        totalBytes = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)),
-                    ),
-                )
-            }
-        }
-        return out
-    }
-
-    fun titleFor(id: Long): String = metaPrefs.getString("title_$id", "Video") ?: "Video"
-    fun thumbFor(id: Long): String = metaPrefs.getString("thumb_$id", "") ?: ""
-    fun isPausedFlag(id: Long): Boolean = metaPrefs.getBoolean("paused_$id", false)
-
-    private fun sanitize(name: String): String =
-        name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80).ifBlank { "video" }
 }
 
 class DownloadsViewModel(
@@ -172,8 +84,6 @@ class DownloadsViewModel(
 
     private val _filter = MutableStateFlow("All")
     val filter: StateFlow<String> = _filter.asStateFlow()
-
-    private var lastBytes: Map<Long, Pair<Long, Long>> = emptyMap() // id -> (bytes, timestamp)
 
     /**
      * Absolute paths of completed files already handed to the media scanner.
@@ -225,11 +135,10 @@ class DownloadsViewModel(
     }.getOrDefault(false)
 
     private fun refresh() {
-        when (val q = queue) {
-            is com.supaspeed.pro.data.download.EngineDownloadQueue -> refreshFromEngine(q)
-            is DownloadManagerQueue -> refreshFromDownloadManager(q)
-            else -> return
-        }
+        // The engine queue is the only implementation: every caller
+        // constructs the ViewModel with EngineDownloadQueue.
+        val q = queue as? com.supaspeed.pro.data.download.EngineDownloadQueue ?: return
+        refreshFromEngine(q)
     }
 
     /**
@@ -320,54 +229,6 @@ class DownloadsViewModel(
         _active.value = activeList
         _completed.value = completedList
         _failed.value = failedList
-        scanNewlyCompleted(completedList)
-    }
-
-    private fun refreshFromDownloadManager(dmQueue: DownloadManagerQueue) {
-        val now = System.currentTimeMillis()
-        val activeList = mutableListOf<ActiveDownload>()
-        val completedList = mutableListOf<CompletedDownload>()
-        dmQueue.queryAll().forEach { row ->
-            val id = row.id
-            val status = row.status
-            val downloaded = row.downloadedBytes
-            val total = row.totalBytes
-            val title = dmQueue.titleFor(id)
-            val thumb = dmQueue.thumbFor(id)
-            when (status) {
-                DownloadManager.STATUS_SUCCESSFUL -> {
-                    val uri = dmQueue.localUri(id)
-                    completedList.add(
-                        CompletedDownload(id, title, thumb, uri?.path ?: "", total.coerceAtLeast(downloaded)),
-                    )
-                }
-                DownloadManager.STATUS_FAILED -> Unit // failed rows drop out of the active list
-                else -> {
-                    val prev = lastBytes[id]
-                    val speed = if (prev != null && now > prev.second) {
-                        ((downloaded - prev.first) * 1000L / (now - prev.second)).coerceAtLeast(0L)
-                    } else 0L
-                    val remaining = (total - downloaded).coerceAtLeast(0L)
-                    val eta = if (speed > 0 && total > 0) remaining / speed else -1L
-                    val state = when {
-                        dmQueue.isPausedFlag(id) -> DownloadState.PAUSED
-                        status == DownloadManager.STATUS_PENDING -> DownloadState.QUEUED
-                        else -> DownloadState.DOWNLOADING
-                    }
-                    activeList.add(
-                        ActiveDownload(
-                            id = id, title = title, thumbnailUrl = thumb,
-                            progress = if (total > 0) downloaded.toFloat() / total else 0f,
-                            downloadedBytes = downloaded, totalBytes = total,
-                            speedBytesPerSec = speed, etaSeconds = eta, state = state,
-                        ),
-                    )
-                    lastBytes = lastBytes + (id to (downloaded to now))
-                }
-            }
-        }
-        _active.value = activeList
-        _completed.value = completedList
         scanNewlyCompleted(completedList)
     }
 

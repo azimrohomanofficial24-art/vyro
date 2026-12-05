@@ -5,13 +5,16 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import java.security.MessageDigest
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "supaspeed_settings")
@@ -69,7 +72,12 @@ class SettingsRepository(private val context: Context) {
         val BACKGROUND_AUDIO_DEFAULT = booleanPreferencesKey("backgroundAudioDefault")
     }
 
-    val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+    val settings: Flow<AppSettings> = context.settingsDataStore.data
+        // A corrupt / unreadable DataStore file must not crash the
+        // settings flow: fall back to emitting defaults (empty prefs).
+        // Only IO failures are swallowed — anything else still throws.
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { prefs ->
         AppSettings(
             preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: "Best available",
             preferredFormat = prefs[Keys.PREFERRED_FORMAT] ?: "MP4",

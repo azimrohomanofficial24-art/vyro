@@ -1,5 +1,6 @@
 package com.supaspeed.pro.data.download
 
+import com.supaspeed.pro.util.VyroLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -97,6 +98,25 @@ class ChunkedDownloader(
     class RetryableDownloadException(message: String) : IOException(message)
 
     suspend fun probe(url: String, cookies: String?): ProbeResult = withContext(Dispatchers.IO) {
+        try {
+            probeInner(url, cookies).also { result ->
+                VyroLog.event(
+                    "download", "probe_ok", "host" to VyroLog.urlHost(url),
+                    "total" to result.totalBytes, "range" to result.supportsRange,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            VyroLog.event(
+                "download", "probe_fail", "host" to VyroLog.urlHost(url),
+                "error" to e.javaClass.simpleName,
+            )
+            throw e
+        }
+    }
+
+    private fun probeInner(url: String, cookies: String?): ProbeResult {
         // HEAD first; many CDNs answer it. Fall back to a 0-byte Range GET.
         val headReq = Request.Builder().url(url).head().apply {
             cookies?.takeIf { it.isNotBlank() }?.let { addHeader("Cookie", it) }
@@ -107,7 +127,7 @@ class ChunkedDownloader(
                 if (resp.isSuccessful) {
                     val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                     val ranges = resp.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
-                    if (total > 0) return@withContext ProbeResult(total, ranges)
+                    if (total > 0) return ProbeResult(total, ranges)
                 }
             }
         }
@@ -126,12 +146,12 @@ class ChunkedDownloader(
                 // the Accept-Ranges advertisement.
                 val total = contentRange.substringAfterLast('/').toLongOrNull()
                     ?: resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                return@withContext ProbeResult(total, true)
+                return ProbeResult(total, true)
             }
             // 200 to a Range GET: the server ignores Range — single-stream
             // only (no resume possible without Range; see download()).
             val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-            return@withContext ProbeResult(total, false)
+            return ProbeResult(total, false)
         }
     }
 
@@ -174,22 +194,43 @@ class ChunkedDownloader(
             else initialChunkProgress.getOrNull(i)?.coerceIn(0L, chunkSize) ?: 0L
         }
         if (!useRange) destFile.delete()
+        VyroLog.event(
+            "download", "download_start", "host" to VyroLog.urlHost(url),
+            "chunks" to chunkCount, "total" to total, "range" to useRange,
+        )
         try {
-            downloadAttempt(
-                url, cookies, destFile, total, chunkCount, chunkSize, chunkDone,
-                useRange, speedLimitBytesPerSec, onProgress,
+            val result = try {
+                downloadAttempt(
+                    url, cookies, destFile, total, chunkCount, chunkSize, chunkDone,
+                    useRange, speedLimitBytesPerSec, onProgress,
+                )
+            } catch (e: RangeNotHonoredException) {
+                // The server advertised Range but answered a chunk with 200:
+                // the part file may hold full bodies written at chunk offsets,
+                // so it is corrupt by construction. Delete it and restart once
+                // as a single plain stream from byte 0.
+                VyroLog.event("download", "range_fallback", "host" to VyroLog.urlHost(url))
+                destFile.delete()
+                val singleDone = LongArray(1)
+                downloadAttempt(
+                    url, cookies, destFile, total, 1, total, singleDone,
+                    false, speedLimitBytesPerSec, onProgress,
+                )
+            }
+            VyroLog.event(
+                "download", "download_ok", "host" to VyroLog.urlHost(url),
+                "bytes" to result.sum(),
             )
-        } catch (e: RangeNotHonoredException) {
-            // The server advertised Range but answered a chunk with 200:
-            // the part file may hold full bodies written at chunk offsets,
-            // so it is corrupt by construction. Delete it and restart once
-            // as a single plain stream from byte 0.
-            destFile.delete()
-            val singleDone = LongArray(1)
-            downloadAttempt(
-                url, cookies, destFile, total, 1, total, singleDone,
-                false, speedLimitBytesPerSec, onProgress,
+            result
+        } catch (e: CancellationException) {
+            // Pause — not a failure, so no failure event.
+            throw e
+        } catch (e: Exception) {
+            VyroLog.event(
+                "download", "download_fail", "host" to VyroLog.urlHost(url),
+                "error" to e.javaClass.simpleName,
             )
+            throw e
         }
     }
 
@@ -302,6 +343,10 @@ class ChunkedDownloader(
             } catch (e: IOException) {
                 if (attempt >= MAX_CHUNK_RETRIES) throw e
                 attempt++
+                VyroLog.event(
+                    "download", "chunk_retry", "chunk" to chunkIndex,
+                    "attempt" to attempt, "error" to e.javaClass.simpleName,
+                )
                 delay(CHUNK_RETRY_BACKOFF_MS * attempt)
             }
         }
@@ -430,11 +475,9 @@ class ChunkedDownloader(
     private class SpeedTracker {
         private val lock = Any()
         private val samples = ArrayDeque<Pair<Long, Long>>() // (timestampMs, bytes)
-        private var totalBytes = 0L
 
         fun add(bytes: Long) {
             synchronized(lock) {
-                totalBytes += bytes
                 samples.addLast(System.currentTimeMillis() to bytes)
                 trimLocked()
             }

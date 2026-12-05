@@ -183,9 +183,6 @@ data class VideoInfo(
             }
             .sortedByDescending { it.audioBitrate }
 
-    /** Direct stream URL for a plain "play it now" request (best video). */
-    fun bestStreamUrl(): String? =
-        bestVideoFormat()?.url ?: formats.firstOrNull { it.url.isNotBlank() }?.url
 }
 
 /** A video download: the video stream plus the audio stream to merge in.

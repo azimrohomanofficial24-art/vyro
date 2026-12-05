@@ -4,6 +4,7 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.arthenica.ffmpegkit.StreamInformation
+import com.supaspeed.pro.util.VyroLog
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
@@ -80,6 +81,30 @@ object MediaMerger {
      * before the first merge attempt, not after a failed one.
      */
     suspend fun mergeVideoAudio(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        containerExt: String,
+        videoCodec: String = "",
+        audioCodec: String = "",
+    ): Result {
+        VyroLog.event("merge", "merge_start", "container" to containerExt)
+        val result = mergeVideoAudioInner(
+            videoFile, audioFile, outputFile, containerExt, videoCodec, audioCodec,
+        )
+        when (result) {
+            is Result.Success ->
+                VyroLog.event("merge", "merge_ok", "container" to containerExt)
+            is Result.Failure ->
+                VyroLog.event(
+                    "merge", "merge_fail", "container" to containerExt,
+                    "reason" to result.message.lineSequence().firstOrNull().orEmpty().take(120),
+                )
+        }
+        return result
+    }
+
+    private suspend fun mergeVideoAudioInner(
         videoFile: File,
         audioFile: File,
         outputFile: File,
