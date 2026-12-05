@@ -3,10 +3,7 @@ package com.supaspeed.pro.ui.home
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -72,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import com.supaspeed.pro.R
 import com.supaspeed.pro.ui.components.AudioFormat
 import com.supaspeed.pro.ui.components.EmptyState
@@ -142,11 +140,23 @@ fun HomeScreen(
 
     // Detect a video link on the clipboard once when the screen appears,
     // and auto-load the Trending feed so the grid is never empty.
+    // STAGE A (engine rebuild): guard getItemAt(0) — a non-null but EMPTY
+    // ClipData throws IndexOutOfBoundsException here (launch-time Java
+    // crash). And wait 300 ms after first paint before starting Python:
+    // a native Python-start failure must not masquerade as a tap crash.
     LaunchedEffect(Unit) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val text = clipboard?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        val clip = clipboard?.primaryClip
+        val text = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0)?.text?.toString().orEmpty()
+        } else {
+            ""
+        }
         if (HomeViewModel.looksLikeUrl(text)) viewModel.onClipboardLinkDetected(text)
-        if (!state.hasSearched) viewModel.loadTrending()
+        if (!state.hasSearched) {
+            delay(300)
+            viewModel.loadTrending()
+        }
     }
 
     Column(
@@ -290,7 +300,7 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    items(state.videos, key = { it.id }) { video ->
+                    items(state.videos, key = { it.videoUrl.ifBlank { it.id } }) { video ->
                         BigVideoCard(
                             video = video,
                             onClick = { onOpenDetails(video) },
@@ -360,6 +370,24 @@ private fun BigVideoCard(
     // True while video+audio are being merged into one file.
     isRendering: Boolean = false,
 ) {
+    // STAGE A (engine rebuild): the render sweep is driven by an
+    // Animatable + LaunchedEffect, both remembered UNCONDITIONALLY. The
+    // old code called rememberInfiniteTransition() INSIDE `if
+    // (isRendering)` — a conditional remember() violates Compose slot
+    // ordering and can corrupt composition when the merge state flips.
+    // The sweep only animates while a merge is running; otherwise it
+    // sits at 0 and costs no recomposition.
+    val sweepAnim = remember { Animatable(0f) }
+    LaunchedEffect(isRendering) {
+        if (isRendering) {
+            while (true) {
+                sweepAnim.snapTo(0f)
+                sweepAnim.animateTo(1f, animationSpec = tween(durationMillis = 1200))
+            }
+        } else {
+            sweepAnim.snapTo(0f)
+        }
+    }
     Card(
         colors = CardDefaults.cardColors(containerColor = VyroSurface),
         shape = RoundedCornerShape(16.dp),
@@ -405,15 +433,6 @@ private fun BigVideoCard(
             // Rendering: the same red line sweeps again, labelled, so
             // the join step is visible as the video's second step.
             if (isRendering) {
-                val sweep by rememberInfiniteTransition(label = "renderSweep").animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 1200),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                    label = "renderProgress",
-                )
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -424,7 +443,7 @@ private fun BigVideoCard(
                     Text("Rendering…", color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
                 LinearProgressIndicator(
-                    progress = { sweep },
+                    progress = { sweepAnim.value },
                     color = VyroRed,
                     trackColor = Color.White.copy(alpha = 0.35f),
                     modifier = Modifier

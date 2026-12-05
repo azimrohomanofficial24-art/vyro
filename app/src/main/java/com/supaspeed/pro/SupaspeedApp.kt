@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import androidx.core.content.pm.PackageInfoCompat
 import com.supaspeed.pro.data.download.DownloadNotifier
 import com.supaspeed.pro.data.download.DownloadRepository
+import com.supaspeed.pro.data.ytdlp.YtDlpBridge
 import java.io.File
 
 /**
@@ -30,21 +32,33 @@ class SupaspeedApp : Application() {
     }
 
     /** Saves the full stack trace of any fatal crash where the user can
-     *  reach it, then lets the system show its normal crash dialog. */
+     *  reach it, then lets the system show its normal crash dialog.
+     *  STAGE A: the filesDir copy is written FIRST (it is the reliable
+     *  one — the MediaStore insert can fail on a dying process), the
+     *  version comes from PackageManager instead of a hardcoded string,
+     *  and the log carries the engine state (was Python started? which
+     *  bridge call ran last?) so a native Python death can be told
+     *  apart from a Java crash. A native crash still never reaches this
+     *  handler — an ABSENT log after a close is itself the diagnosis. */
     private fun installCrashLog() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             runCatching {
+                val pkg = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+                val versionCode = pkg?.let { PackageInfoCompat.getLongVersionCode(it) }
                 val log = buildString {
                     appendLine("VYRO crash log")
-                    appendLine("app: 1.2.8 (code 4)")
+                    appendLine("app: ${pkg?.versionName ?: "?"} (code ${versionCode ?: "?"})")
                     appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL}")
                     appendLine("android: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
                     appendLine("abis: ${Build.SUPPORTED_ABIS.joinToString(",")}")
+                    appendLine("engine: ${YtDlpBridge.engineState()}")
                     appendLine("thread: ${thread.name}")
                     appendLine(e.stackTraceToString())
                     e.cause?.let { appendLine("Caused by: ${it.stackTraceToString()}") }
                 }
+                // filesDir first: always writable, even on a dying process.
+                runCatching { File(filesDir, "crash-log.txt").writeText(log) }
                 // ROUND 12 — MediaStore, not a raw file write: on
                 // Android 10+ a direct write to public Downloads is
                 // blocked until All-files access is granted, and the
@@ -66,7 +80,6 @@ class SupaspeedApp : Application() {
                     )
                     uri?.let { contentResolver.openOutputStream(it)?.use { out -> out.write(log.toByteArray()) } }
                 }
-                runCatching { File(filesDir, "crash-log.txt").writeText(log) }
             }
             previous?.uncaughtException(thread, e)
         }

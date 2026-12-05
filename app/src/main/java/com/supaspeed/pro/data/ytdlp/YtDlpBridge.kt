@@ -24,18 +24,54 @@ class YtDlpBridge {
 
     companion object {
         private val startMutex = Mutex()
+        @Volatile
         private var pythonStarted = false
+
+        /**
+         * The first Python.start() failure, cached forever. A failed
+         * native start (UnsatisfiedLinkError / native load failure) must
+         * NEVER be re-invoked on a later tap — re-running Python.start()
+         * after it threw just repeats the crash on every tap.
+         */
+        @Volatile
+        private var pythonStartError: Throwable? = null
+
+        /**
+         * True once getModule("ytdlp_bridge") has succeeded at least once.
+         * The retry in [callJsonWithRetry] is gated on this: a failed
+         * module import must never be retried either.
+         */
+        @Volatile
+        private var bridgeModuleReady = false
+
+        /** Last bridge method attempted ("none" if Python was never called). */
+        @Volatile
+        var lastBridgeCall: String = "none"
+            private set
+
+        /** One-line engine state for the crash log / diagnostics. */
+        fun engineState(): String =
+            "pythonStarted=$pythonStarted moduleReady=$bridgeModuleReady " +
+                "lastCall=$lastBridgeCall " +
+                "startError=${pythonStartError?.javaClass?.simpleName ?: "none"}"
 
         /** Starts the embedded Python runtime once, on first use. */
         suspend fun ensurePythonStarted() {
             if (pythonStarted) return
+            pythonStartError?.let { throw IllegalStateException("VYRO engine failed to start", it) }
             startMutex.withLock {
                 if (pythonStarted) return
-                withContext(Dispatchers.IO) {
-                    if (!Python.isStarted()) {
-                        Python.start(AndroidPlatform(SupaspeedApp.appContext))
+                pythonStartError?.let { throw IllegalStateException("VYRO engine failed to start", it) }
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (!Python.isStarted()) {
+                            Python.start(AndroidPlatform(SupaspeedApp.appContext))
+                        }
+                        pythonStarted = true
                     }
-                    pythonStarted = true
+                } catch (t: Throwable) {
+                    pythonStartError = t
+                    throw IllegalStateException("VYRO engine failed to start", t)
                 }
             }
         }
@@ -47,6 +83,8 @@ class YtDlpBridge {
         fun friendlyError(e: Throwable): String {
             val text = (e.message ?: "") + " " + (e.cause?.message ?: "")
             return when {
+                text.contains("engine failed to start", ignoreCase = true) ->
+                    "The download engine failed to start on this phone. Restart the app; if it keeps happening, reinstall VYRO."
                 text.contains("No address associated with hostname", ignoreCase = true) ||
                     text.contains("Name or service not known", ignoreCase = true) ||
                     text.contains("Unable to resolve", ignoreCase = true) ||
@@ -109,20 +147,30 @@ class YtDlpBridge {
     }
 
     private fun callJson(method: String, vararg args: Any?): String {
+        lastBridgeCall = method
         val py = Python.getInstance()
         val module = py.getModule("ytdlp_bridge")
+        bridgeModuleReady = true
         val result = module.callAttr(method, *args)
             ?: throw IllegalStateException("yt-dlp returned nothing for $method")
         return result.toString()
     }
 
     /**
-     * Strong engine: one retry on a failed Python call. A single transient
-     * failure (Python start race, network hiccup) must not kill a search
-     * or a resolve — the Python side retries once too.
+     * STAGE A: one retry on a failed Python call — but ONLY when the
+     * bridge module was already proven to load. A failed Python.start()
+     * or module import is never retried: re-running a half-started
+     * interpreter doubles the native-crash window. A deterministic
+     * failure (private video, bad URL) is therefore executed once, not
+     * twice; only a call on a healthy interpreter gets a second chance
+     * for a transient network hiccup.
      */
     private fun callJsonWithRetry(method: String, vararg args: Any?): String {
-        return runCatching { callJson(method, *args) }.getOrElse {
+        val moduleWasReady = bridgeModuleReady
+        return try {
+            callJson(method, *args)
+        } catch (e: Exception) {
+            if (!moduleWasReady) throw e
             callJson(method, *args)
         }
     }

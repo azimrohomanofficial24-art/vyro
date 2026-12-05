@@ -100,7 +100,14 @@ fun ExploreScreen(
             onPasteClick = {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
                     as? android.content.ClipboardManager
-                val text = clipboard?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                // STAGE A: guard getItemAt(0) — a non-null but EMPTY
+                // ClipData throws IndexOutOfBoundsException on tap.
+                val clip = clipboard?.primaryClip
+                val text = if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0)?.text?.toString().orEmpty()
+                } else {
+                    ""
+                }
                 if (text.isNotBlank()) {
                     viewModel.onQueryChange(text)
                     viewModel.search(text)
@@ -142,7 +149,7 @@ fun ExploreScreen(
                     contentPadding = PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(state.videos, key = { it.id }) { video ->
+                    items(state.videos, key = { it.videoUrl.ifBlank { it.id } }) { video ->
                         VideoCard(
                             video = video,
                             onClick = onOpenDetails,

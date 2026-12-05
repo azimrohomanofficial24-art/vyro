@@ -125,10 +125,17 @@ class HomeViewModel(
     fun loadTrending() {
         viewModelScope.launch {
             val cached = runCatching { loadTrendingCache() }.getOrDefault(emptyList())
-            if (cached.isNotEmpty()) {
+            // STAGE A: the cache path used to assign `cached` raw — a
+            // blank videoUrl (or a duplicate) yields duplicate "" Lazy
+            // keys and Compose throws IllegalStateException. Drop blank
+            // URLs and dedupe, exactly like the fresh-results path does.
+            val cachedUnique = cached
+                .filter { it.videoUrl.isNotBlank() }
+                .distinctBy { it.videoUrl }
+            if (cachedUnique.isNotEmpty()) {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false, error = null, hasSearched = true,
-                    isTrendingFeed = true, query = "", videos = cached,
+                    isTrendingFeed = true, query = "", videos = cachedUnique,
                 )
             } else {
                 _uiState.value = _uiState.value.copy(
@@ -157,7 +164,7 @@ class HomeViewModel(
                 // No cache: show the friendly error. With cache: keep
                 // the cached grid, silently — a failed refresh must not
                 // blank a grid the user is already looking at.
-                if (cached.isEmpty()) {
+                if (cachedUnique.isEmpty()) {
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         videos = emptyList(),

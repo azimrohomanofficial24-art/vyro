@@ -14,8 +14,8 @@ android {
         applicationId = "com.supaspeed.pro"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.2.8"
+        versionCode = 5
+        versionName = "1.2.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // ROUND 10 fix 3 (2026-12-05 ~02:05): the arm64-only build
         // (#35, 42.8 MB) CRASHES on launch on his phone — it opens
@@ -67,14 +67,22 @@ android {
 // video URLs through yt-dlp, exactly like the original VidFlix approach.
 // NOTE: Chaquopy is free for open-source apps; a commercial licence is
 // required for closed-source distribution — see README.
-// (Chaquopy 15 registers the top-level "python" extension as
+// (Chaquopy 16 registers the top-level "python" extension as
 // ChaquopyExtension; version/pip live on its defaultConfig PythonExtension,
 // and the Kotlin DSL accessor is not generated, so configure<> is used.)
 configure<com.chaquo.python.ChaquopyExtension> {
     defaultConfig {
         version = "3.11"
         pip {
-            install("yt-dlp")
+            // STAGE A (engine rebuild): PINNED. An unpinned install
+            // fetched the latest yt-dlp on every CI build, so two
+            // builds on different days could embed different yt-dlp
+            // releases — a release that breaks the bridge contract (or
+            // Chaquopy's Python 3.11) makes the first `import yt_dlp`
+            // fail and the app die on first use. 2026.11.23 is the
+            // version verified against the bridge locally (2026-12-05).
+            // Bump deliberately, after testing the new release.
+            install("yt-dlp==2026.11.23")
         }
     }
 }
