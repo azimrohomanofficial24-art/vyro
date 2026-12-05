@@ -13,16 +13,22 @@ import com.supaspeed.pro.ui.components.VideoItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -59,9 +65,21 @@ class DownloadRepository private constructor(context: Context) {
     val tasks: StateFlow<List<DownloadTaskEntity>> =
         dao.getAllFlow().stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    private val jobs = mutableMapOf<Long, kotlinx.coroutines.Job>()
-    private val userPausedIds = mutableSetOf<Long>()
+    // STAGE C (audit 3.6): jobs is a ConcurrentHashMap — pause(), cancel()
+    // and the runDownload finally block mutate it from other Dispatchers.IO
+    // coroutines while kickQueue() reads it under queueMutex. A plain
+    // HashMap risked ConcurrentModificationException and lost jobs.
+    private val jobs = ConcurrentHashMap<Long, Job>()
+    // STAGE C (audit 3.6): userPausedIds was written and NEVER read (dead
+    // state) — removed. What replaces it: networkPausedIds below, which IS
+    // read — the ids the network callback paused on loss, so onAvailable
+    // can auto-resume exactly those tasks.
+    private val networkPausedIds = ConcurrentHashMap.newKeySet<Long>()
     private val queueMutex = Mutex()
+    // STAGE C (audit 3.5): serialises the fire-and-forget progress writes
+    // (kotlinx Mutex is FIFO-fair, so ticks persist in launch order and a
+    // stale tick can never regress a newer one).
+    private val progressMutex = Mutex()
 
     // Settings snapshot (refreshed from the Settings flow).
     @Volatile private var maxTasksWifi = 4
@@ -90,12 +108,49 @@ class DownloadRepository private constructor(context: Context) {
     private suspend fun resetInterruptedTasks() {
         // A download that was DOWNLOADING when the process died goes back to
         // QUEUED — its partial file is still on disk, so it resumes.
+        // STAGE C (audit 3.8): a task killed mid-MERGE goes back to QUEUED
+        // too (its part files are intact, so the merge just re-runs) —
+        // MERGING rows were previously orphaned forever. FAILED tasks stay
+        // FAILED: no silent auto-retry; a manual retry (resume) still works.
         dao.getActive().forEach { task ->
-            if (task.statusEnum == DownloadStatus.DOWNLOADING) {
+            if (task.statusEnum == DownloadStatus.DOWNLOADING ||
+                task.statusEnum == DownloadStatus.MERGING
+            ) {
                 dao.updateStatus(task.id, DownloadStatus.QUEUED.name)
+                // Fresh retry budget in the new process (audit 3.8).
+                dao.updateRetryCount(task.id, 0)
             }
         }
+        // STAGE C (audit 3.12): sweep orphan temp files before the queue
+        // starts — no job is running yet, so nothing live can be deleted.
+        sweepOrphanTempFiles()
         kickQueue()
+    }
+
+    /**
+     * STAGE C (audit 3.12): deletes stale temp files (*.part,
+     * *.video.part, *.audio.part, *.merged.tmp — including the
+     * ".mkv.merged.tmp" variant the .mp4->.mkv merge retry writes) that
+     * belong to no task that can still resume or retry. Runs once at
+     * startup, before any job starts.
+     */
+    private suspend fun sweepOrphanTempFiles() {
+        val keepOwners = dao.getResumeableFilePaths().toSet()
+        // Longest suffixes first: ".part" also matches ".video.part".
+        val tempSuffixes = listOf(
+            VIDEO_PART_SUFFIX, AUDIO_PART_SUFFIX, MERGED_TMP_SUFFIX, PART_SUFFIX,
+        )
+        for (dir in DownloadPaths.allDownloadDirs(appContext)) {
+            val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (f in files) {
+                if (!f.isFile) continue
+                val suffix = tempSuffixes.firstOrNull { f.name.endsWith(it) } ?: continue
+                val owner = File(dir, f.name.removeSuffix(suffix)).path
+                if (owner !in keepOwners) {
+                    f.delete()
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -105,15 +160,28 @@ class DownloadRepository private constructor(context: Context) {
     /**
      * Enqueues a download. [formatId] is "a:<audio-id>" (e.g. "a:m4a-128",
      * "a:mp3-320") or "v:<height>" (e.g. "v:720", "v:0" = best available).
-     * Returns the task id immediately; resolving + downloading run in the
-     * background. [qualityLabel] is shown in the UI.
+     * Returns the task id; resolving + downloading run in the background.
+     * [qualityLabel] is shown in the UI.
+     *
+     * STAGE C (audit 3.16): a suspend fun now — the old runBlocking Room
+     * insert blocked the calling (UI) thread. Callers launch it from
+     * their own scope (MainActivity doEnqueue, DownloadsViewModel).
+     * STAGE C (audit 3.19): enqueuing the same video + quality while an
+     * active task exists returns the existing task id instead of a
+     * duplicate row.
      */
-    fun enqueue(
+    suspend fun enqueue(
         video: VideoItem,
         formatId: String,
         qualityLabel: String,
         cookies: String? = null,
     ): Long {
+        val existing = dao.findActiveByVideoAndLabel(video.id, qualityLabel)
+        if (existing != null) return existing.id
+        // STAGE C (audit 3.14): the download directory is pinned per task
+        // at enqueue time — the placeholder filePath below already lives
+        // in it, and runDownload reuses that path's parent instead of
+        // re-deriving the directory from the current permission state.
         val dir = DownloadPaths.downloadDir(appContext).apply { mkdirs() }
         val placeholder = DownloadTaskEntity(
             videoId = video.id,
@@ -129,12 +197,9 @@ class DownloadRepository private constructor(context: Context) {
         return enqueuePlaceholder(placeholder)
     }
 
-    private fun enqueuePlaceholder(task: DownloadTaskEntity): Long {
-        // Insert synchronously so the caller gets the real task id back.
-        // Room insert is a single fast write; it runs on Dispatchers.IO.
-        val id = runCatching {
-            kotlinx.coroutines.runBlocking(Dispatchers.IO) { dao.insert(task) }
-        }.getOrElse { -1L }
+    private suspend fun enqueuePlaceholder(task: DownloadTaskEntity): Long {
+        // Insert on the caller's coroutine (suspend DAO) — no runBlocking.
+        val id = runCatching { dao.insert(task) }.getOrElse { -1L }
         if (id > 0) kickQueue()
         return id
     }
@@ -166,30 +231,109 @@ class DownloadRepository private constructor(context: Context) {
         jobs[taskId] = scope.launch { runDownload(taskId) }
     }
 
+    /**
+     * STAGE C (audit 3.7): status guard — pause only applies to a task
+     * that is actually running or waiting (DOWNLOADING / MERGING /
+     * QUEUED). Pausing a COMPLETED or FAILED row is ignored (it used to
+     * mark finished downloads PAUSED).
+     */
     fun pause(id: Long) {
-        userPausedIds.add(id)
+        // A manual pause wins over a network pause: the task must NOT be
+        // auto-resumed when the network returns.
+        networkPausedIds.remove(id)
         jobs[id]?.cancel()
-        scope.launch { dao.updateStatus(id, DownloadStatus.PAUSED.name) }
+        scope.launch {
+            // STAGE C (audit 3.6/3.7): serialised with kickQueue() so a
+            // pause cannot lose to a job starting in the same instant
+            // (kickQueue only starts QUEUED rows — a row paused first is
+            // never started; a row started first gets its job cancelled
+            // above and its handler marks it PAUSED).
+            queueMutex.withLock {
+                val task = dao.getById(id) ?: return@withLock
+                if (task.statusEnum == DownloadStatus.DOWNLOADING ||
+                    task.statusEnum == DownloadStatus.MERGING ||
+                    task.statusEnum == DownloadStatus.QUEUED
+                ) {
+                    dao.updateStatus(id, DownloadStatus.PAUSED.name)
+                }
+            }
+        }
     }
 
+    /** Pause caused by the network (loss, or mobile data disallowed):
+     *  like [pause], but the id is remembered so [registerNetworkCallback]'s
+     *  onAvailable can auto-resume exactly these tasks. */
+    private fun pauseForNetwork(id: Long) {
+        pause(id)
+        // pause() removes the id (manual-pause semantics) — re-add it:
+        // this pause came from the network.
+        networkPausedIds.add(id)
+    }
+
+    /**
+     * STAGE C (audit 3.7/3.8): status guard + fresh retry budget. Resume
+     * only applies to PAUSED or FAILED rows — resuming a running or
+     * finished task is ignored. FAILED is resumable by design: it is the
+     * manual retry path (retryFailed in the ViewModel), and it resets the
+     * persisted retry counter so the retry gets 3 fresh attempts.
+     */
     fun resume(id: Long) {
-        userPausedIds.remove(id)
+        networkPausedIds.remove(id)
         scope.launch {
-            dao.updateStatus(id, DownloadStatus.QUEUED.name)
+            // STAGE C (audit 3.6/3.7): serialised with kickQueue() like
+            // pause() above, so the re-queue cannot interleave with a
+            // concurrent pause.
+            queueMutex.withLock {
+                val task = dao.getById(id) ?: return@withLock
+                if (task.statusEnum != DownloadStatus.PAUSED &&
+                    task.statusEnum != DownloadStatus.FAILED
+                ) {
+                    return@withLock
+                }
+                dao.updateRetryCount(id, 0)
+                dao.updateStatus(id, DownloadStatus.QUEUED.name)
+            }
             kickQueue()
         }
     }
 
+    /**
+     * STAGE C (audit 3.7): cancel the job, AWAIT its termination, THEN
+     * delete the temp files + row. The old code deleted files under a
+     * still-running job, which could recreate them (or have the merger
+     * rename a file cancel had just deleted), and the job's
+     * CancellationException handler then wrote PAUSED for a deleted row.
+     * Status guard: cancelling a COMPLETED row is ignored — completed
+     * downloads are removed via [deleteCompleted], not cancel.
+     */
     fun cancel(id: Long) {
-        jobs[id]?.cancel()
-        jobs.remove(id)
+        networkPausedIds.remove(id)
         scope.launch {
-            val task = dao.getById(id)
-            task?.let {
-                deleteTempFiles(it)
-                File(it.filePath).delete()
+            val job = jobs[id]
+            if (job != null) {
+                job.cancel()
+                // Await termination: the job's finally (jobs.remove,
+                // kickQueue) and its CancellationException handler (which
+                // deletes the merged temp file and marks PAUSED) both run
+                // before join() returns, so nothing below races them.
+                runCatching { job.join() }
             }
+            val task = dao.getById(id) ?: return@launch
+            if (task.statusEnum == DownloadStatus.COMPLETED) return@launch
+            deleteTempFiles(task)
+            File(task.filePath).delete()
             dao.deleteById(id)
+        }
+    }
+
+    /**
+     * STAGE C (audit 3.10): pause every active download. Used by
+     * [DownloadService] ACTION_STOP — stopping the service must stop the
+     * downloads, not just hide the notification.
+     */
+    fun pauseAllActive() {
+        scope.launch {
+            dao.getActive().forEach { pause(it.id) }
         }
     }
 
@@ -201,22 +345,49 @@ class DownloadRepository private constructor(context: Context) {
         File(task.filePath + PART_SUFFIX).delete()
         File(task.filePath + VIDEO_PART_SUFFIX).delete()
         File(task.filePath + AUDIO_PART_SUFFIX).delete()
-        File(task.filePath + MERGED_TMP_SUFFIX).delete()
+        deleteMergedTmpFiles(task)
     }
 
-    /** Moves a finished download to Trash (restorable from Settings). */
+    /**
+     * Deletes the half-merged temp output(s). STAGE C (audit 3.12): the
+     * .mp4->.mkv merge retry writes "<base>.mkv.merged.tmp" — a different
+     * name from "<path>.merged.tmp" that was never deleted before.
+     */
+    private fun deleteMergedTmpFiles(task: DownloadTaskEntity) {
+        File(task.filePath + MERGED_TMP_SUFFIX).delete()
+        val base = task.filePath.substringBeforeLast('.', "")
+        if (base.isNotEmpty() && base != task.filePath) {
+            File("$base.mkv$MERGED_TMP_SUFFIX").delete()
+        }
+    }
+
+    /**
+     * Moves a finished download to Trash (restorable from Settings).
+     * STAGE C (audit 3.18): atomic — the Room row is deleted ONLY when
+     * the file move actually succeeded. The old code deleted the row even
+     * when the move failed (and its renameTo-false fallback never ran,
+     * because renameTo returns false instead of throwing), orphaning the
+     * file with no row. On a failed move the row stays, so the user can
+     * retry the delete.
+     */
     fun deleteCompleted(id: Long) {
         scope.launch {
             val task = dao.getById(id) ?: return@launch
             val file = File(task.filePath)
+            var moved = true
             if (file.exists()) {
                 val trash = DownloadPaths.trashDir(appContext).apply { mkdirs() }
                 val dest = DownloadPaths.uniqueFile(trash, file.name)
-                runCatching { file.renameTo(dest) }.onFailure {
-                    runCatching { file.copyTo(dest, overwrite = true); file.delete() }
-                }
+                moved = runCatching {
+                    if (file.renameTo(dest)) true
+                    else {
+                        file.copyTo(dest, overwrite = true)
+                        file.delete()
+                        true
+                    }
+                }.getOrDefault(false)
             }
-            dao.deleteById(id)
+            if (moved) dao.deleteById(id)
         }
     }
 
@@ -233,6 +404,16 @@ class DownloadRepository private constructor(context: Context) {
         DownloadPaths.trashDir(appContext).listFiles()
             ?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
 
+    /**
+     * Restores a trashed file to Downloads. STAGE C (audit 3.18): the file
+     * move is verified synchronously before returning true (rename, or
+     * copy + delete when rename fails) — a failed move returns false and
+     * no row is created. The Room insert still lands asynchronously right
+     * after (same scope); the Downloads screen observes the tasks Flow,
+     * so the restored row appears as soon as the insert completes. The
+     * caller (TrashScreen) ignores the return value and refreshes its
+     * file list, so no signature change was needed.
+     */
     fun restoreTrash(fileName: String): Boolean {
         val trash = File(DownloadPaths.trashDir(appContext), fileName)
         if (!trash.exists()) return false
@@ -276,15 +457,31 @@ class DownloadRepository private constructor(context: Context) {
 
     private suspend fun runDownload(taskId: Long) {
         var task = dao.getById(taskId) ?: return
+        // STAGE C (audit 3.4): set on the first loop iteration when the
+        // re-resolve below picked a different format than the task was
+        // downloading — the old resume state is then invalid and reset
+        // after the probe.
+        var pendingFormatReset = false
         try {
-            // ---- 1. Resolve the real media URLs (only once per task). ----
+            // ---- 1. Resolve the real media URLs. ----
+            // STAGE C (audit 3.4): the Round-10 re-resolve was DEAD CODE —
+            // it only ran for FAILED/PAUSED rows, but resume() and
+            // resetInterruptedTasks() always set QUEUED first, so no path
+            // ever entered runDownload with that status and every retry
+            // probed the EXPIRED stored URL. Now EVERY (re)start with a
+            // stored URL re-resolves fresh URLs BEFORE the probe (a first
+            // start with a blank URL resolves as before). Cost: one yt-dlp
+            // extract per resume; correctness: retries can actually work.
             var audioUrl = task.audioDirectUrl
             if (task.directUrl.isBlank()) {
                 dao.updateStatus(taskId, DownloadStatus.DOWNLOADING.name)
                 val info = bridge.extractFormats(task.webpageUrl, task.cookies)
                 val plan = resolvePlan(info, task.formatId)
                     ?: throw IllegalStateException("No downloadable format found for this video")
-                val dir = DownloadPaths.downloadDir(appContext).apply { mkdirs() }
+                // STAGE C (audit 3.14): reuse the directory pinned at
+                // enqueue time (the placeholder filePath's parent) — never
+                // re-derive it from the current permission state.
+                val dir = pinnedDirFor(task).apply { mkdirs() }
                 val primary = when (plan) {
                     is DownloadPlan.AudioOnly -> plan.audio
                     is DownloadPlan.Video -> plan.video
@@ -320,32 +517,58 @@ class DownloadRepository private constructor(context: Context) {
                 )
                 dao.update(task)
                 audioUrl = task.audioDirectUrl
-            } else if (
-                task.status == DownloadStatus.FAILED.name ||
-                task.status == DownloadStatus.PAUSED.name
-            ) {
-                // ROUND 10 — the "download hoina" root cause: a failed or
-                // paused task retried hours later reuses the stored direct
-                // stream URLs, but YouTube's direct URLs expire after a
-                // few hours — so the retry could NEVER succeed (probe
-                // fails: "Could not read the file size from the server").
-                // Re-resolve fresh URLs for the same format, keeping the
-                // file path so finished part files resume instead of
-                // re-downloading from zero.
+            } else {
+                // Retry / crash-restart with a stored URL: re-resolve
+                // fresh URLs for the same format, keeping the file path so
+                // finished part files resume instead of re-downloading
+                // from zero. YouTube's direct URLs expire after a few
+                // hours, so the stored ones are unusable by now.
                 dao.updateStatus(taskId, DownloadStatus.DOWNLOADING.name)
                 val info = bridge.extractFormats(task.webpageUrl, task.cookies)
-                val plan = resolvePlan(info, task.formatId)
+                val plan = reResolvePlan(info, task)
                     ?: throw IllegalStateException("No downloadable format found for this video")
                 val primary = when (plan) {
                     is DownloadPlan.AudioOnly -> plan.audio
                     is DownloadPlan.Video -> plan.video
                 }
                 val mergeAudio = (plan as? DownloadPlan.Video)?.audio
+                // A different format (or a different audio stream) means
+                // the old part files / chunk offsets belong to another
+                // stream — reset resume state after the probe.
+                pendingFormatReset =
+                    primary.formatId != task.formatId ||
+                        (mergeAudio?.formatId ?: "") != task.audioFormatId
+                var newFilePath = task.filePath
+                if (pendingFormatReset) {
+                    // The new format's container may differ too (e.g.
+                    // mp4 -> webm): move the output path to the matching
+                    // extension in the same pinned directory. Safe here
+                    // because resume state is reset and nothing has been
+                    // downloaded for the new format yet.
+                    val newOutExt = when {
+                        mergeAudio != null &&
+                            (mergeAudio.ext.equals("webm", ignoreCase = true) ||
+                                mergeAudio.ext.equals("opus", ignoreCase = true)) -> "mkv"
+                        plan is DownloadPlan.Video && primary.ext.equals("webm", ignoreCase = true) -> "mkv"
+                        else -> primary.ext
+                    }
+                    val currentExt = task.filePath.substringAfterLast('.', "")
+                    if (!newOutExt.equals(currentExt, ignoreCase = true)) {
+                        val dir = pinnedDirFor(task).apply { mkdirs() }
+                        val renamed = DownloadPaths.uniqueFile(
+                            dir,
+                            DownloadPaths.sanitizeFileName(task.title, newOutExt),
+                        )
+                        newFilePath = renamed.path
+                    }
+                }
                 task = task.copy(
                     directUrl = primary.url,
                     formatId = primary.formatId,
                     audioDirectUrl = mergeAudio?.url ?: "",
                     audioFormatId = mergeAudio?.formatId ?: "",
+                    fileName = File(newFilePath).name,
+                    filePath = newFilePath,
                 )
                 dao.update(task)
                 audioUrl = task.audioDirectUrl
@@ -353,55 +576,121 @@ class DownloadRepository private constructor(context: Context) {
             val needsMerge = audioUrl.isNotBlank()
             var finalFile = File(task.filePath)
 
-            // ---- 2. Probe size + Range support (video, and audio when merging). ----
-            val videoProbe = downloader.probe(task.directUrl, task.cookies)
-            if (videoProbe.totalBytes <= 0) {
-                throw IllegalStateException("Could not read the file size from the server")
-            }
-            val audioProbe = if (needsMerge) downloader.probe(audioUrl, task.cookies) else null
-            if (needsMerge && (audioProbe == null || audioProbe.totalBytes <= 0)) {
-                throw IllegalStateException("Could not read the audio size from the server")
-            }
-            val totalBytes = videoProbe.totalBytes + (audioProbe?.totalBytes ?: 0L)
-            dao.updateResolved(
-                task.id, task.directUrl, task.formatId, task.qualityLabel,
-                task.fileName, task.filePath, totalBytes,
-                task.audioDirectUrl, task.audioFormatId, audioProbe?.totalBytes ?: -1L,
-            )
-            task = task.copy(totalBytes = totalBytes, audioTotalBytes = audioProbe?.totalBytes ?: -1L)
+            // ---- 2. Probe + 3. Download, with back-off retries. ----
+            // STAGE C (audit 3.8): transient probe/download failures retry
+            // with exponential back-off (2s/4s/8s, max 3 attempts). The
+            // counter is persisted in the row (task.retryCount) and reset
+            // on success / manual retry / crash-restart. Cancellation
+            // (pause) is never retried — it propagates immediately.
+            var videoProbe: ChunkedDownloader.ProbeResult? = null
+            var audioProbe: ChunkedDownloader.ProbeResult? = null
+            var totalBytes = 0L
+            var chunkLists: Pair<List<Long>, List<Long>>? = null
+            var attempt = task.retryCount
+            while (true) {
+                try {
+                    // Probe size + Range support (video, and audio when merging).
+                    val vp = downloader.probe(task.directUrl, task.cookies)
+                    if (vp.totalBytes <= 0) {
+                        throw IllegalStateException("Could not read the file size from the server")
+                    }
+                    val ap = if (needsMerge) downloader.probe(audioUrl, task.cookies) else null
+                    if (needsMerge && (ap == null || ap.totalBytes <= 0)) {
+                        throw IllegalStateException("Could not read the audio size from the server")
+                    }
+                    val probedTotal = vp.totalBytes + (ap?.totalBytes ?: 0L)
+                    // STAGE C (audit 3.4/3.11): the format or size may have
+                    // changed since the last attempt (re-resolve picked a
+                    // different format, or the stream was re-encoded) — the
+                    // old part files / chunk offsets then belong to another
+                    // stream. Reset resume state instead of applying stale
+                    // offsets to the new stream (data loss).
+                    val sizeChanged =
+                        (task.totalBytes > 0 && task.totalBytes != probedTotal) ||
+                            (needsMerge && task.audioTotalBytes > 0 &&
+                                task.audioTotalBytes != ap!!.totalBytes)
+                    if (pendingFormatReset || sizeChanged) {
+                        pendingFormatReset = false
+                        resetResumeState(task)
+                        task = task.copy(downloadedBytes = 0, chunkJson = null, audioChunkJson = null)
+                    }
+                    videoProbe = vp
+                    audioProbe = ap
+                    totalBytes = probedTotal
+                    dao.updateResolved(
+                        task.id, task.directUrl, task.formatId, task.qualityLabel,
+                        task.fileName, task.filePath, totalBytes,
+                        task.audioDirectUrl, task.audioFormatId, audioProbe?.totalBytes ?: -1L,
+                    )
+                    task = task.copy(totalBytes = totalBytes, audioTotalBytes = audioProbe?.totalBytes ?: -1L)
 
-            // Already finished on a previous attempt (app died right at the
-            // end). The merged file only ever appears via a successful
-            // merge+rename, so an existing final file for a merge task is
-            // complete by definition — its size is slightly below the
-            // combined stream total (container overhead), so no >= check.
-            if (needsMerge) {
-                if (finalFile.exists() && finalFile.length() > 0) {
-                    finishTask(task, totalBytes)
-                    return
+                    // STAGE C (audit 3.15): fail fast with STORAGE_ERROR
+                    // instead of dying mid-download on ENOSPC.
+                    val dir = pinnedDirFor(task).apply { mkdirs() }
+                    if (!hasFreeSpace(dir, totalBytes + FREE_SPACE_MARGIN_BYTES)) {
+                        throw IllegalStateException(
+                            "Not enough free space to download this video (STORAGE_ERROR)",
+                        )
+                    }
+
+                    // Already finished on a previous attempt (app died right
+                    // at the end). STAGE C (audit 3.3): an existing final
+                    // file is NOT complete by definition any more — the
+                    // merged fast path now requires a plausible size (the
+                    // merge output is close to the combined stream total),
+                    // and the single-stream path requires an exact size
+                    // match, so a stale/truncated file can never be stamped
+                    // COMPLETED.
+                    if (needsMerge) {
+                        if (isPlausiblyCompleteMerged(finalFile, totalBytes)) {
+                            finishTask(task, totalBytes, expectedExactSize = null)
+                            return
+                        }
+                    } else if (finalFile.exists() && finalFile.length() == vp.totalBytes) {
+                        finishTask(task, totalBytes, expectedExactSize = vp.totalBytes)
+                        return
+                    }
+
+                    // Download (video + audio in parallel when merging).
+                    val cap = if (speedUnlimited) 0L else SPEED_CAP_LIMITED_BYTES_PER_SEC
+                    if (needsMerge) {
+                        chunkLists = downloadMerged(task, audioUrl, vp, ap!!, cap)
+                    } else {
+                        downloadSingle(task, vp, cap)
+                        chunkLists = null
+                    }
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (attempt < MAX_DOWNLOAD_RETRIES && isTransientDownloadError(e)) {
+                        attempt++
+                        dao.updateRetryCount(taskId, attempt)
+                        delay(RETRY_BACKOFF_MS[attempt - 1])
+                        // Re-read the row: the failed attempt persisted its
+                        // chunk progress, which the next attempt resumes.
+                        task = dao.getById(taskId) ?: throw e
+                        continue
+                    }
+                    throw e
                 }
-            } else if (finalFile.exists() && finalFile.length() >= videoProbe.totalBytes) {
-                finishTask(task, totalBytes)
-                return
             }
-
-            // ---- 3. Download (video + audio in parallel when merging). ----
-            val cap = if (speedUnlimited) 0L else SPEED_CAP_LIMITED_BYTES_PER_SEC
-            val chunkLists: Pair<List<Long>, List<Long>>?
-            if (needsMerge) {
-                chunkLists = downloadMerged(task, audioUrl, videoProbe, audioProbe!!, cap)
-            } else {
-                downloadSingle(task, videoProbe, cap)
-                chunkLists = null
-            }
+            // The loop only exits via break (download done) or return
+            // (already finished) — the probes are set by then.
+            val videoProbeDone = videoProbe!!
+            val audioProbeDone = audioProbe
 
             // ---- 4. Verify + finalize. ----
             if (needsMerge) {
                 val videoPart = File(task.filePath + VIDEO_PART_SUFFIX)
                 val audioPart = File(task.filePath + AUDIO_PART_SUFFIX)
-                val audioTotal = audioProbe!!.totalBytes
-                if (videoPart.length() < videoProbe.totalBytes ||
-                    audioPart.length() < audioTotal
+                val audioTotal = audioProbeDone!!.totalBytes
+                // STAGE C (audit 3.3): the part files must equal their
+                // probed totals EXACTLY — the downloader already asserts
+                // per-chunk byte counts, so a short part here means the
+                // download did not really finish.
+                if (videoPart.length() != videoProbeDone.totalBytes ||
+                    audioPart.length() != audioTotal
                 ) {
                     throw IllegalStateException(
                         "Incomplete file (${videoPart.length() + audioPart.length()}/$totalBytes bytes)",
@@ -423,6 +712,18 @@ class DownloadRepository private constructor(context: Context) {
                     DownloadStatus.MERGING.name, chunkJson(videoChunks),
                 )
                 dao.updateAudioChunks(task.id, chunkJson(audioChunks))
+                // STAGE C (audit 3.15): the merge writes a second copy of
+                // the whole file — it needs ~2x the output size free.
+                val mergeDir = pinnedDirFor(task)
+                if (!hasFreeSpace(
+                        mergeDir,
+                        videoPart.length() + audioPart.length() + FREE_SPACE_MARGIN_BYTES,
+                    )
+                ) {
+                    throw IllegalStateException(
+                        "Not enough free space to combine video and audio (STORAGE_ERROR)",
+                    )
+                }
                 val mergedTmp = File(task.filePath + MERGED_TMP_SUFFIX)
                 if (mergedTmp.exists()) mergedTmp.delete()
                 var merged = MediaMerger.mergeVideoAudio(
@@ -451,6 +752,14 @@ class DownloadRepository private constructor(context: Context) {
                         if (!outTmp.renameTo(outFile)) {
                             outTmp.copyTo(outFile, overwrite = true)
                             outTmp.delete()
+                        }
+                        // STAGE C (audit 3.3): verify the merged output
+                        // BEFORE deleting the part files — a truncated
+                        // merge must not destroy the inputs it came from.
+                        if (!isPlausiblyCompleteMerged(outFile, totalBytes)) {
+                            throw IllegalStateException(
+                                "Combined file is incomplete (${outFile.length()}/$totalBytes bytes)",
+                            )
                         }
                         videoPart.delete()
                         audioPart.delete()
@@ -486,8 +795,8 @@ class DownloadRepository private constructor(context: Context) {
             } else {
                 val partFile = File(task.filePath + PART_SUFFIX)
                 val downloaded = partFile.length()
-                if (downloaded < videoProbe.totalBytes) {
-                    throw IllegalStateException("Incomplete file ($downloaded/${videoProbe.totalBytes} bytes)")
+                if (downloaded < videoProbeDone.totalBytes) {
+                    throw IllegalStateException("Incomplete file ($downloaded/${videoProbeDone.totalBytes} bytes)")
                 }
                 if (finalFile.exists()) finalFile.delete()
                 if (!partFile.renameTo(finalFile)) {
@@ -495,12 +804,20 @@ class DownloadRepository private constructor(context: Context) {
                     partFile.delete()
                 }
             }
-            finishTask(task.copy(totalBytes = totalBytes), totalBytes)
+            // STAGE C (audit 3.3): single-stream must equal the probed total
+            // exactly; merged output was already plausibility-checked above
+            // (its size is slightly below the combined stream total because
+            // of container overhead, so no exact check here).
+            finishTask(
+                task.copy(totalBytes = totalBytes), totalBytes,
+                if (needsMerge) null else videoProbeDone.totalBytes,
+            )
         } catch (e: CancellationException) {
             // Pause (user or network) — partial files stay for resume; a
             // half-merged temp file is deleted, the two part files are kept
             // so the next run resumes the streams and merges again.
-            File(task.filePath + MERGED_TMP_SUFFIX).delete()
+            // STAGE C (audit 3.12): deletes the .mkv retry variant too.
+            deleteMergedTmpFiles(task)
             dao.updateStatus(taskId, DownloadStatus.PAUSED.name)
             throw e
         } catch (e: Exception) {
@@ -519,6 +836,13 @@ class DownloadRepository private constructor(context: Context) {
      * Single-stream download (combined video, or audio-only) into the
      * .part file, with the same 500 ms progress persistence as before.
      * Returns the final per-chunk progress for resume.
+     *
+     * STAGE C (audit 3.5/3.11): progress ticks are serialised through
+     * [progressMutex] and written with a status guard, so a tick launched
+     * just before completion/pause can never flip a terminal row back to
+     * DOWNLOADING; the final chunk snapshot is persisted in a finally
+     * block without touching status, so a sub-500 ms finish (or a pause)
+     * no longer leaves stale chunkJson behind.
      */
     private suspend fun downloadSingle(
         task: DownloadTaskEntity,
@@ -526,26 +850,43 @@ class DownloadRepository private constructor(context: Context) {
         speedCapBytesPerSec: Long,
     ): List<Long> {
         val partFile = File(task.filePath + PART_SUFFIX)
+        // STAGE C (audit 3.4/3.11): resume only from progress the part
+        // file on disk actually backs (and only when the chunk layout
+        // still matches the probed total).
+        val initial = validatedResumeProgress(task.chunkJson, probe.totalBytes, probe.supportsRange, partFile)
         var lastPersisted = 0L
-        return downloader.download(
-            url = task.directUrl,
-            cookies = task.cookies,
-            destFile = partFile,
-            totalBytes = probe.totalBytes,
-            supportsRange = probe.supportsRange,
-            initialChunkProgress = parseChunkJson(task.chunkJson),
-            speedLimitBytesPerSec = speedCapBytesPerSec,
-        ) { progress ->
-            val now = System.currentTimeMillis()
-            if (now - lastPersisted >= 500L) {
-                lastPersisted = now
-                scope.launch {
-                    dao.updateProgress(
-                        task.id, progress.downloadedBytes, progress.totalBytes,
-                        progress.speedBytesPerSec, progress.etaSeconds,
-                        DownloadStatus.DOWNLOADING.name,
-                        chunkJson(progress.chunkProgress),
-                    )
+        var latestChunks: List<Long> = initial
+        try {
+            return downloader.download(
+                url = task.directUrl,
+                cookies = task.cookies,
+                destFile = partFile,
+                totalBytes = probe.totalBytes,
+                supportsRange = probe.supportsRange,
+                initialChunkProgress = initial,
+                speedLimitBytesPerSec = speedCapBytesPerSec,
+            ) { progress ->
+                latestChunks = progress.chunkProgress
+                val now = System.currentTimeMillis()
+                if (now - lastPersisted >= 500L) {
+                    lastPersisted = now
+                    scope.launch {
+                        progressMutex.withLock {
+                            dao.updateProgressIfDownloading(
+                                task.id, progress.downloadedBytes, progress.totalBytes,
+                                progress.speedBytesPerSec, progress.etaSeconds,
+                                chunkJson(progress.chunkProgress),
+                            )
+                        }
+                    }
+                }
+            }
+        } finally {
+            runCatching {
+                withContext(NonCancellable) {
+                    progressMutex.withLock {
+                        dao.updateChunkProgress(task.id, chunkJson(latestChunks))
+                    }
                 }
             }
         }
@@ -558,6 +899,12 @@ class DownloadRepository private constructor(context: Context) {
      * Returns the final per-stream chunk progress (video, audio) for
      * resume. Pause/resume works per stream: each part file and each
      * chunk list is persisted separately.
+     *
+     * STAGE C (audit 3.5/3.11): the combined progress write is ONE atomic
+     * guarded query (video + audio chunk progress together) instead of
+     * two separate queries a crash could split; ticks are serialised
+     * through [progressMutex]; the final chunk snapshots are persisted in
+     * a finally block without touching status.
      */
     private suspend fun downloadMerged(
         task: DownloadTaskEntity,
@@ -575,6 +922,16 @@ class DownloadRepository private constructor(context: Context) {
         val lastPersisted = AtomicLong(0L)
         val videoProgress = AtomicReference<ChunkedDownloader.Progress?>(null)
         val audioProgress = AtomicReference<ChunkedDownloader.Progress?>(null)
+        // STAGE C (audit 3.4/3.11): validate each stream's resume state
+        // against its part file and probed total before starting.
+        val initialVideo = validatedResumeProgress(
+            task.chunkJson, videoProbe.totalBytes, videoProbe.supportsRange, videoPart,
+        )
+        val initialAudio = validatedResumeProgress(
+            task.audioChunkJson, audioProbe.totalBytes, audioProbe.supportsRange, audioPart,
+        )
+        var latestVideoChunks: List<Long> = initialVideo
+        var latestAudioChunks: List<Long> = initialAudio
 
         fun reportCombined() {
             val v = videoProgress.get() ?: return
@@ -587,63 +944,224 @@ class DownloadRepository private constructor(context: Context) {
             val remaining = (totalBytes - downloaded).coerceAtLeast(0L)
             val eta = if (speed > 0) remaining / speed else -1L
             scope.launch {
-                dao.updateProgress(
-                    task.id, downloaded, totalBytes, speed, eta,
-                    DownloadStatus.DOWNLOADING.name, chunkJson(v.chunkProgress),
-                )
-                dao.updateAudioChunks(task.id, chunkJson(a.chunkProgress))
+                progressMutex.withLock {
+                    dao.updateMergedProgressIfDownloading(
+                        task.id, downloaded, totalBytes, speed, eta,
+                        chunkJson(v.chunkProgress), chunkJson(a.chunkProgress),
+                    )
+                }
             }
         }
 
-        val videoChunks = async {
-            downloader.download(
-                url = task.directUrl,
-                cookies = task.cookies,
-                destFile = videoPart,
-                totalBytes = videoProbe.totalBytes,
-                supportsRange = videoProbe.supportsRange,
-                initialChunkProgress = parseChunkJson(task.chunkJson),
-                speedLimitBytesPerSec = capPerStream,
-            ) { progress ->
-                videoProgress.set(progress)
-                reportCombined()
+        try {
+            val videoChunks = async {
+                downloader.download(
+                    url = task.directUrl,
+                    cookies = task.cookies,
+                    destFile = videoPart,
+                    totalBytes = videoProbe.totalBytes,
+                    supportsRange = videoProbe.supportsRange,
+                    initialChunkProgress = initialVideo,
+                    speedLimitBytesPerSec = capPerStream,
+                ) { progress ->
+                    latestVideoChunks = progress.chunkProgress
+                    videoProgress.set(progress)
+                    reportCombined()
+                }
+            }
+            val audioChunks = async {
+                downloader.download(
+                    url = audioUrl,
+                    cookies = task.cookies,
+                    destFile = audioPart,
+                    totalBytes = audioProbe.totalBytes,
+                    supportsRange = audioProbe.supportsRange,
+                    initialChunkProgress = initialAudio,
+                    speedLimitBytesPerSec = capPerStream,
+                ) { progress ->
+                    latestAudioChunks = progress.chunkProgress
+                    audioProgress.set(progress)
+                    reportCombined()
+                }
+            }
+            videoChunks.await() to audioChunks.await()
+        } finally {
+            runCatching {
+                withContext(NonCancellable) {
+                    progressMutex.withLock {
+                        dao.updateChunkProgress(task.id, chunkJson(latestVideoChunks))
+                        dao.updateAudioChunks(task.id, chunkJson(latestAudioChunks))
+                    }
+                }
             }
         }
-        val audioChunks = async {
-            downloader.download(
-                url = audioUrl,
-                cookies = task.cookies,
-                destFile = audioPart,
-                totalBytes = audioProbe.totalBytes,
-                supportsRange = audioProbe.supportsRange,
-                initialChunkProgress = parseChunkJson(task.audioChunkJson),
-                speedLimitBytesPerSec = capPerStream,
-            ) { progress ->
-                audioProgress.set(progress)
-                reportCombined()
-            }
-        }
-        videoChunks.await() to audioChunks.await()
     }
 
-    private suspend fun finishTask(task: DownloadTaskEntity, total: Long) {
+    /**
+     * STAGE C (audit 3.3): never stamp a download COMPLETED on a non-empty
+     * file alone. The finished file must exist with content, and — for a
+     * single-stream download — its size must EQUAL the probed total
+     * exactly ([expectedExactSize]). Merged output is checked by the
+     * caller with [isPlausiblyCompleteMerged] instead (its size is
+     * slightly below the combined stream total because of container
+     * overhead), so merged calls pass null here.
+     */
+    private suspend fun finishTask(task: DownloadTaskEntity, total: Long, expectedExactSize: Long?) {
         val file = File(task.filePath)
-        // Never mark a download completed unless the finished file is
-        // really on disk with content. The old code used
-        // file.length().coerceAtLeast(total), which stamped COMPLETED
-        // (with a faked-up size) even when the file was missing — the
-        // download then "vanished" from every list.
         if (!file.exists() || file.length() <= 0) {
-            dao.updateStatus(task.id, DownloadStatus.FAILED.name, "Finished file is missing")
-            if (notificationsEnabled) {
-                DownloadNotifier.showFailed(appContext, task, "Finished file is missing")
-            }
+            failFinished(task, "Finished file is missing")
             return
         }
+        if (expectedExactSize != null && file.length() != expectedExactSize) {
+            failFinished(
+                task,
+                "Finished file is incomplete (${file.length()}/$expectedExactSize bytes)",
+            )
+            return
+        }
+        dao.updateRetryCount(task.id, 0)
         dao.markCompleted(task.id, file.length(), total, System.currentTimeMillis())
         if (notificationsEnabled) {
             DownloadNotifier.showCompleted(appContext, task)
         }
+    }
+
+    private suspend fun failFinished(task: DownloadTaskEntity, reason: String) {
+        dao.updateStatus(task.id, DownloadStatus.FAILED.name, reason)
+        if (notificationsEnabled) {
+            DownloadNotifier.showFailed(appContext, task, reason)
+        }
+    }
+
+    /**
+     * STAGE C (audit 3.4): re-resolves fresh URLs for a retry, preferring
+     * the EXACT format this task was already downloading (same formatId),
+     * so a resume keeps its quality and its part files. Only when that
+     * format is no longer offered does it fall back to the original spec
+     * resolution (which may pick a different format — the caller then
+     * resets resume state and, if needed, the output extension).
+     */
+    private fun reResolvePlan(info: VideoInfo, task: DownloadTaskEntity): DownloadPlan? {
+        val wanted = info.formats.firstOrNull {
+            it.formatId == task.formatId && it.url.isNotBlank()
+        }
+        if (wanted != null) {
+            return when {
+                wanted.isAudioOnly -> DownloadPlan.AudioOnly(wanted)
+                wanted.isVideoOnly -> {
+                    val audio = info.bestAudioFormat("m4a") ?: info.bestAudioFormat()
+                    DownloadPlan.Video(wanted, audio)
+                }
+                else -> DownloadPlan.Video(wanted, null)
+            }
+        }
+        return resolvePlan(info, task.formatId)
+    }
+
+    /**
+     * STAGE C (audit 3.14): the download directory pinned at enqueue time
+     * — the task filePath's parent. Never re-derived from the current
+     * permission state mid-download.
+     */
+    private fun pinnedDirFor(task: DownloadTaskEntity): File =
+        File(task.filePath).parentFile ?: DownloadPaths.downloadDir(appContext)
+
+    /**
+     * STAGE C (audit 3.4/3.11): validates persisted per-chunk progress
+     * against the part file on disk and the (possibly new) total. Returns
+     * the progress list the downloader may trust:
+     * - empty when the file is gone, the total is unknown, or Range is
+     *   unsupported (a partial file cannot be resumed without Range — a
+     *   plain GET returns the body from byte 0, so the stale file is
+     *   deleted and the download restarts from zero);
+     * - empty (and the stale part file deleted) when the chunk layout
+     *   changed, so old offsets are never applied to a different stream;
+     * - otherwise each chunk's claimed bytes are clamped to what the part
+     *   file actually contains, so a truncated/deleted file can never
+     *   leave a zero-filled hole behind.
+     */
+    private fun validatedResumeProgress(
+        savedJson: String?,
+        totalBytes: Long,
+        supportsRange: Boolean,
+        partFile: File,
+    ): List<Long> {
+        if (totalBytes <= 0 || !partFile.exists()) return emptyList()
+        if (!supportsRange) {
+            partFile.delete()
+            return emptyList()
+        }
+        val expectedCount = chunkCountFor(totalBytes, supportsRange)
+        val saved = parseChunkJson(savedJson)
+        if (saved.size != expectedCount) {
+            partFile.delete()
+            return emptyList()
+        }
+        val chunkSize = if (expectedCount > 1) {
+            (totalBytes + expectedCount - 1) / expectedCount
+        } else totalBytes
+        val fileLen = partFile.length()
+        return saved.mapIndexed { i, done ->
+            val chunkStart = i * chunkSize
+            val present = (fileLen - chunkStart).coerceIn(0L, chunkSize)
+            done.coerceIn(0L, present)
+        }
+    }
+
+    /** Mirrors [ChunkedDownloader]'s chunk-count thresholds exactly. */
+    private fun chunkCountFor(totalBytes: Long, supportsRange: Boolean): Int = when {
+        !supportsRange || totalBytes <= 0 -> 1
+        totalBytes >= 16L * 1024 * 1024 -> 8
+        totalBytes >= 4L * 1024 * 1024 -> 4
+        else -> 1
+    }
+
+    /**
+     * STAGE C (audit 3.4): drops all resume state for a task whose format
+     * or size changed — deletes the part files and clears the persisted
+     * chunk progress / byte count, so the next attempt starts clean.
+     */
+    private suspend fun resetResumeState(task: DownloadTaskEntity) {
+        deleteTempFiles(task)
+        dao.updateProgress(
+            task.id, 0, task.totalBytes, 0, -1,
+            DownloadStatus.DOWNLOADING.name, null,
+        )
+        dao.updateAudioChunks(task.id, null)
+    }
+
+    /**
+     * STAGE C (audit 3.15): free-space check. usableSpace is 0 when the
+     * path cannot be statted, so a missing/unreadable directory never
+     * passes the check.
+     */
+    private fun hasFreeSpace(dir: File, neededBytes: Long): Boolean =
+        runCatching { dir.usableSpace }.getOrDefault(0L) >= neededBytes
+
+    /**
+     * STAGE C (audit 3.3): plausibility bound for a merged file. A
+     * stream-copy merge is close to the sum of its inputs (container
+     * overhead only), so anything under half the combined total is a
+     * truncated/failed merge, never a completion. This cannot catch a
+     * merge that silently drops a stream (output stays near-full size) —
+     * that needs the stream probing Stage D adds to MediaMerger.
+     */
+    private fun isPlausiblyCompleteMerged(file: File, totalBytes: Long): Boolean =
+        file.exists() && file.length() > 0 && file.length() >= totalBytes / 2
+
+    /**
+     * STAGE C (audit 3.8): transient failures worth a back-off retry.
+     * Network IO errors (timeouts, DNS, refused/reset connections),
+     * 429/5xx responses and unreadable-size probes. Everything else —
+     * 404/403, "no downloadable format", merge failures, bad URLs — is
+     * deterministic and fails immediately.
+     */
+    private fun isTransientDownloadError(e: Exception): Boolean {
+        if (e is IOException) return true
+        val msg = e.message.orEmpty()
+        return msg.contains("HTTP 429") || msg.contains("HTTP 5") ||
+            msg.contains("timeout", ignoreCase = true) ||
+            msg.contains("Could not read the file size", ignoreCase = true)
     }
 
     /**
@@ -700,9 +1218,29 @@ class DownloadRepository private constructor(context: Context) {
                         if (!wifi && !mobileDataAllowed) {
                             // Moved to mobile with mobile data off: pause.
                             tasks.value.forEach { task ->
-                                if (task.statusEnum == DownloadStatus.DOWNLOADING) pause(task.id)
+                                if (task.statusEnum == DownloadStatus.DOWNLOADING) pauseForNetwork(task.id)
                             }
                         } else {
+                            kickQueue()
+                        }
+                    }
+                    // STAGE C (audit 3.9): the network is back — resume
+                    // exactly the tasks the loss paused (manual pauses are
+                    // never in networkPausedIds, so they stay paused).
+                    // Only rows still PAUSED are re-queued, so a pause
+                    // that is still in flight when this fires is not
+                    // clobbered (that task stays paused for a manual retry).
+                    if (networkPausedIds.isNotEmpty() && (onWifi || mobileDataAllowed)) {
+                        val ids = networkPausedIds.toList()
+                        networkPausedIds.clear()
+                        scope.launch {
+                            ids.forEach { id ->
+                                val t = dao.getById(id)
+                                if (t?.statusEnum == DownloadStatus.PAUSED) {
+                                    dao.updateRetryCount(id, 0)
+                                    dao.updateStatus(id, DownloadStatus.QUEUED.name)
+                                }
+                            }
                             kickQueue()
                         }
                     }
@@ -710,13 +1248,27 @@ class DownloadRepository private constructor(context: Context) {
 
                 override fun onLost(network: Network) {
                     onWifi = isWifiNow(cm)
+                    // STAGE C (audit 3.9): a lost network PAUSES active
+                    // downloads instead of leaving chunks hanging until
+                    // OkHttp's 60 s read timeout. The ids are remembered
+                    // so onAvailable can resume exactly these tasks.
+                    tasks.value.forEach { task ->
+                        if (task.statusEnum == DownloadStatus.DOWNLOADING ||
+                            task.statusEnum == DownloadStatus.MERGING
+                        ) {
+                            pauseForNetwork(task.id)
+                        }
+                    }
                 }
             })
         }
     }
 
     private fun isWifiNow(cm: ConnectivityManager): Boolean {
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+        // STAGE C (audit 3.9): no active network is NOT Wi-Fi — the old
+        // code returned true here, so a no-network start was treated as
+        // Wi-Fi and downloads were attempted with no connectivity at all.
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
@@ -736,6 +1288,14 @@ class DownloadRepository private constructor(context: Context) {
         const val MERGED_TMP_SUFFIX = ".merged.tmp"
         /** 1 MB/s cap when the user turns "Unlimited" off. */
         const val SPEED_CAP_LIMITED_BYTES_PER_SEC = 1_048_576L
+        /** STAGE C (audit 3.8): max back-off retries per run for transient
+         *  probe/download failures (counter persisted in the row). */
+        const val MAX_DOWNLOAD_RETRIES = 3
+        /** STAGE C (audit 3.8): back-off before retry 1 / 2 / 3. */
+        val RETRY_BACKOFF_MS = longArrayOf(2_000L, 4_000L, 8_000L)
+        /** STAGE C (audit 3.15): free-space headroom kept beyond the
+         *  download size (and beyond the merge output size). */
+        const val FREE_SPACE_MARGIN_BYTES = 16L * 1024 * 1024
 
         @Volatile
         private var instance: DownloadRepository? = null

@@ -189,11 +189,221 @@ or silently did nothing. If it silently did nothing on #40, the
 factory theory is wrong and the next step is the crash log /
 diagnostic matrix — recorded here honestly, not assumed.
 
-### Stage C and D — delegated (running in parallel)
+### Stage C — download manager (audit §3), 2026-12-05 ~12:15 +06 — v1.3.2
 
-Stage C (download manager: ChunkedDownloader/DownloadRepository/
-DownloadService/DownloadPaths fixes, audit §3) and Stage D/E
-(media merge + format-selection scoring + FormatSheet real data)
-were delegated to two subagents with clean, non-overlapping file
-ownership. Integration, stress tests and this doc's next update
-follow when they report back.
+Implemented by a subagent, verified by hand-tracing (no local
+compile possible in this VM). All 18 audit items done:
+
+- **P0 — Range-206 enforcement.** A Range request must return 206
+  with a `Content-Range` matching the exact requested `start-end`;
+  200 / wrong range / no header throws `RangeNotHonoredException`
+  (never retried); `download()` then deletes the part file and
+  restarts as one plain stream from 0. `probe()`'s Range-GET
+  fallback only trusts a real 206+Content-Range.
+- **P0 — per-chunk byte-count assertion.** Expected bytes =
+  `end-start+1`, Content-Length cross-checked when present;
+  short reads throw `RetryableDownloadException`. No sparse holes
+  can pass as complete.
+- **P0 — final verification before COMPLETED.** Single-stream
+  output must exist, be non-empty, and equal the probed total
+  exactly. Merged output is plausibility-checked (≥50% of combined
+  total) before part files are deleted, and again in the
+  already-finished fast path — the old "any non-empty file =
+  complete" fast path is gone. Deliberately NOT done: exact
+  equality for merged output (container overhead makes it
+  impossible) and the yt-dlp `filesize` cross-check (`filesize` is
+  often `filesize_approx`, so it would false-fail).
+- **P0 — re-resolve reachable.** Root cause confirmed: `resume()` /
+  `resetInterruptedTasks()` always set QUEUED first, so the old
+  FAILED/PAUSED branch could never fire. Now every (re)start with
+  a stored URL re-resolves fresh URLs first; the exact stored
+  `formatId` is preferred (keeps quality + part files); only if
+  that format is gone does it fall back to spec resolution, and
+  then resume state is reset (part files deleted, chunk state
+  cleared). Persisted chunkJson is validated against part-file
+  length and chunk layout.
+- **P1 — concurrency.** `jobs` is now `ConcurrentHashMap`;
+  `userPausedIds` removed (written, never read); new
+  `networkPausedIds` IS read. Pause/resume status writes are
+  serialised under `queueMutex` with `kickQueue()`.
+- **P1 — progress vs terminal status.** DAO
+  `updateProgressIfDownloading` / `updateMergedProgressIfDownloading`
+  (`WHERE status='DOWNLOADING'`); throttled ticks serialised
+  through FIFO-fair `progressMutex`; final chunk snapshots persisted
+  in `finally` via status-neutral `updateChunkProgress` under
+  `NonCancellable`, so sub-500 ms finishes/pauses no longer leave
+  stale chunkJson.
+- **P1 — cancel() ordering.** Cancels the job, `join()`s it (its
+  finally + PAUSED handler run first), then deletes temp + final
+  file + row. COMPLETED rows are ignored (use deleteCompleted).
+- **P1 — status guards + crash-restart.** `pause()` only for
+  DOWNLOADING/MERGING/QUEUED; `resume()` only for PAUSED/FAILED
+  (FAILED resume = manual retry, retry counter reset).
+  `resetInterruptedTasks()`: MERGING → QUEUED (was orphaned
+  forever; `getActive()` now includes MERGING); FAILED stays FAILED.
+- **P1 — retry with backoff.** Persisted `retryCount` (new Room
+  column, real migration v2→3), max 3 attempts, 2s/4s/8s backoff,
+  transient-only (`IOException`, HTTP 429/5xx, timeout, unreadable
+  probe size); cancellation never retried. Per-chunk: max 2
+  retries, 1s/2s, from the chunk's current offset.
+- **P1 — DownloadService.** MERGING counts as active in all three
+  filters (no more `stopSelf()` mid-merge); `ACTION_STOP` calls
+  new `repository.pauseAllActive()`; `stop()` wrapped in
+  `runCatching`. OkHttp dispatcher `maxRequests=64`,
+  `maxRequestsPerHost=64` (worst case 4 tasks × 2 streams × 8
+  chunks). `probe()`/`download()` wrapped in
+  `withContext(Dispatchers.IO)`. `onLost` pauses active downloads
+  and records ids; `onAvailable` auto-resumes exactly those
+  (manual pauses never auto-resume). `isWifiNow`: no network now
+  returns `false` (was `true`).
+- **P2 — pinned dir + free space.** Dir pinned at enqueue via the
+  placeholder `filePath`; free-space check before download (total
+  + 16 MB margin) and before merge (parts sum + margin); failure
+  is `STORAGE_ERROR`.
+- **P2 — orphan sweep.** `sweepOrphanTempFiles()` in
+  `resetInterruptedTasks()` before `kickQueue()`: scans both
+  download dirs, deletes `*.part`/`*.video.part`/`*.audio.part`/
+  `*.merged.tmp` (incl. `.mkv.merged.tmp`) with no owning
+  QUEUED/DOWNLOADING/PAUSED/MERGING/FAILED task.
+- **P2 — runBlocking removed.** `DownloadRepository.enqueue` is
+  now `suspend fun`; call sites updated (`DownloadQueue.enqueue`,
+  `EngineDownloadQueue.enqueue`, `DownloadsViewModel.enqueue` via
+  `viewModelScope`, `MainActivity.doEnqueue` suspend + launched in
+  the NavHost's `rememberCoroutineScope` from both click paths and
+  the storage-prompt `onDismiss`); dead `DownloadManagerQueue`
+  kept compiling via `enqueueNow()` extraction. The `Long` return
+  is preserved everywhere.
+- **P2 — duplicate-enqueue guard.** New DAO
+  `findActiveByVideoAndLabel(videoId, qualityLabel)`; an active
+  duplicate returns the existing id. Matched on `qualityLabel`,
+  not `formatId` (stored formatId is the concrete yt-dlp id,
+  enqueue spec is `v:<height>`/`a:<id>`).
+- **P2 — atomic trash/restore.** `deleteCompleted`: row deleted
+  only if the move succeeded (also fixed the dead fallback —
+  `renameTo` returns `false`, never throws). `restoreTrash`:
+  move verified synchronously before returning true; the Room
+  insert still lands async immediately after (same scope) —
+  residual, noted honestly.
+- **P2 — sanitizeFileName.** Strips control chars/newlines,
+  `trimStart('.')` (rejects `.`/`..` leading segments), ext must
+  match `[A-Za-z0-9]{1,10}` else falls back to `mp4`.
+- **P2 — localUri().** `EngineDownloadQueue.localUri()` now
+  returns `null` on FileProvider failure instead of
+  `Uri.fromFile`. Same fallback found OUTSIDE scope (not edited):
+  `DownloadsScreen.kt:249` (share intent) and
+  `MainActivity.kt:512,524` (`Uri.fromFile(...).toString()` passed
+  to the player route — internal ExoPlayer use, likely intentional
+  but still a `file://` URI).
+- **P2 — notifications.** Percent clamped 0..100; ids now
+  `BASE + task.id.toInt()` (no `% 10_000` collision between tasks
+  1 and 10001; separate bases keep completed/failed distinct).
+
+Behaviour change to watch: re-resolve runs on **every** resume
+(one yt-dlp extract, ~2–3 s), and a video whose format disappeared
+restarts from zero at a different quality — by design.
+
+### Stage D/E — media merge + format selection, 2026-12-05 ~12:30 +06 — v1.3.2
+
+Implemented by a subagent that **ended without a final report**
+(killed before reporting; no result was delivered). The work was
+recovered and verified from the tree by the coordinator instead —
+all of it is present and coherent; nothing was re-done blindly.
+
+- **MediaMerger** (`MediaMerger.kt`, rewritten): 10-minute merge
+  deadline (`MERGE_TIMEOUT_MS`, `withTimeout` — a hung ffmpeg
+  session used to block the task in MERGING forever; a genuine
+  external cancellation still propagates, never misreported as a
+  timeout); inputs probed first (specific failure when a file has
+  no expected stream; `-map` indices come from the probed layout,
+  not assumed `0:v:0`/`1:a:0`); output verified before the caller
+  renames it (exists, non-empty, contains video AND audio streams);
+  container keyed on CODEC, not extension
+  (`containerForCodecs`: MP4 can't hold Opus → MKV; WebM can't hold
+  AAC/H.264 → MP4; explicit MKV kept; public so the repository can
+  pick the extension before downloading); command stays a single
+  string (ffmpeg-kit 6.0.3 offers no `String[]` overload) but paths
+  are now double-quoted with `\` and `"` escaped (a `"` in a
+  filename used to break the command); `-movflags +faststart` only
+  for MP4/MOV.
+- **Format selection** (`DownloadModels.kt`): scoring fixed —
+  resolution dominates, filesize only breaks ties (old score
+  `height * 1_000_000 + fileSize` let a 720p 2 GB file beat a
+  1080p 500 MB file); same for audio (bitrate dominates, filesize
+  ties only). Blank `acodec` is now "unknown — verify", NOT
+  "combined": `audioUnknown` flag; `isVideoOnly` now requires an
+  explicit `acodec == "none"`. `pickVideoDownload` returns
+  `VideoDownloadPlan` with `audioUnknown` / `audioMissing` flags so
+  the caller can warn instead of silently shipping a silent video.
+  `bestCombinedFormat` only counts streams that REPORT a real audio
+  codec. New helpers: `availableHeights()`,
+  `bestVideoFormatAtHeight()`, `bestAudioPerExt()`,
+  `formatSizeLabel()` ("size unknown", never a fabricated number).
+- **FormatSheet real data** (`DownloadsScreen.kt`,
+  `Components.kt`): when the caller passes a resolved `VideoInfo`,
+  the sheet offers only the heights that exist, each with its real
+  size, and the audio list from the real audio streams (one per
+  container, best bitrate first, real sizes). Fallback lists
+  (static `VIDEO_QUALITIES` / `AUDIO_FORMATS`) now honestly read
+  "size unknown" — the old "~120 MB" / "~2 MB" figures were guesses.
+  **Honest MP3 labelling:** the old "MP3 320K" entry only asked for
+  the best audio stream and kept its real container (m4a/opus/webm)
+  — the user got a non-MP3 file labelled MP3. A literal .mp3 needs
+  ffmpeg-kit-audio/full + a transcode step; this app ships
+  ffmpeg-kit-min (stream copy only), so no MP3 output can be
+  produced. The entry is renamed "Best Audio" (id `mp3-320` kept so
+  `DownloadRepository.resolvePlan`'s `mp3` branch still maps it to
+  best-audio).
+
+**Known residuals from Stage D (documented, not hidden):**
+- `resolvePlan` drops the `audioUnknown`/`audioMissing` flags —
+  `DownloadPlan.Video(it.video, it.audio)` carries no flag, so
+  nothing reads them yet. Carrying them into the task entity and
+  surfacing a warning in the UI needs a schema change (v3→4) and
+  is a follow-up, not in this push. Behaviour without it is the
+  same as before (silent video possible) — no regression.
+- `FormatSheet`'s `videoInfo` parameter defaults to `null` and no
+  caller passes resolved info yet (callers only hold a `VideoItem`
+  today) — wiring the callers is a follow-up. Until then the sheet
+  shows the honest fallback lists.
+- `DownloadRepository`'s merge calls do not pass codecs to
+  `mergeVideoAudio` — not needed: the merger probes the input
+  files and uses the probed codecs as fallback, so the container
+  decision is still codec-based.
+
+**Regression tests re-run by the coordinator before this push
+(2026-12-05 ~12:35 +06, real, VM):**
+`tests/python/test_url_detection.py` **49/49 pass**;
+`tests/python/test_bridge_live.py` **20/20 pass** (playlist 7.1 s
+count=2; search 2.1 s, 10 results). Note: yt-dlp had vanished
+from the system Python again between sessions (same as ~11:59);
+reinstalled pinned `yt-dlp==2026.11.23` before running.
+
+**Build watch needed from the parent:** this push covers Stages
+C + D/E (v1.3.2, code 8). The GitHub MCP tools expose no Actions
+runs endpoint, so B1/B2 build results are still unknown to this
+coordinator — if this build fails, the log will show whether the
+failure is in B1/B2 files or in C/D files. CI + on-device checks
+for C/D are listed in the Stage C report above (Room migration
+v2→3 on an existing v2 install; all suspend-signature call sites;
+end-to-end single + merged 1080p download; pause/resume after
+app kill; resume hours later; cancel mid-download and mid-merge;
+network loss/regain auto-pause/resume; retry after transient
+failure; low-storage message; duplicate enqueue; orphan sweep on
+startup; service stays foreground during a long merge;
+notification percent never >100%).
+
+### Remaining stages
+
+- **Stage F** — cross-cutting: per-host cookie persistence with
+  expiry (audit item 11); structured logging + startup health
+  check; DataStore corruption fallback; `fallbackToDestructiveMigration`
+  wipes task history on schema bump; dead-code removal (audit §9);
+  `targetSdk`/`compileSdk` bump when the build allows.
+- **Phase 6 stress test** — concurrency, large files, network
+  failures, retries, cancellation, memory, extraction reliability,
+  cleanup (Python parts locally; Kotlin/Android via CI + on-device).
+- **Explore on-device confirmation** — user confirmed on 1.2.9
+  (build #40), so the Explore fix is NOT a stale-build issue; still
+  needs the user to confirm on the new build whether tapping Explore
+  works, and whether it crashes or silently does nothing if it
+  still fails.

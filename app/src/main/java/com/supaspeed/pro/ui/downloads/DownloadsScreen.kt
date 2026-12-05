@@ -72,6 +72,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.supaspeed.pro.data.model.VideoInfo
+import com.supaspeed.pro.data.model.formatSizeLabel
 import com.supaspeed.pro.settings.SettingsRepository
 import com.supaspeed.pro.ui.components.AUDIO_FORMATS
 import com.supaspeed.pro.ui.components.AudioFormat
@@ -464,11 +466,23 @@ private fun VaultPinSheet(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
  * Quality Selection (design 08) — the format sheet Home, Explore, Watch
  * Later, Browser and Video Details all share. One radio list:
  * 4K / 1080p (Full HD) / 720p (HD) / 480p / 360p / Audio Only, each with its
- * size estimate, then a red "Download Now" button. Every video quality
- * on this list is delivered WITH audio by the engine (video-only stream
- * + audio stream merged), so no option here can produce a silent file.
+ * size, then a red "Download Now" button.
  * Trim and CC open their real handlers when provided; otherwise the
  * buttons are hidden (never dead).
+ *
+ * STAGE E — the quality/size list is DATA, not design: when [videoInfo]
+ * is supplied, the rows come from the REAL resolved formats
+ * ([VideoInfo.formats]) — only heights that exist are offered, each with
+ * its real size from the stream that would actually download, and "size
+ * unknown" where yt-dlp reported no size (-1). The audio list likewise
+ * comes from the real audio streams (one per container, best bitrate
+ * first, real sizes) — so no fake "MP3 320K" row appears. When no
+ * resolved info is available yet (all current callers), the sheet falls
+ * back to the static VIDEO_QUALITIES / AUDIO_FORMATS lists, whose sizes
+ * honestly read "size unknown". Wiring the callers to pass the resolved
+ * VideoInfo is a coordinator step (they only hold a VideoItem today).
+ * Visuals are unchanged — only which rows exist and what size text they
+ * carry.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -480,9 +494,40 @@ fun FormatSheet(
     onTrim: (() -> Unit)? = null,
     onCaptions: (() -> Unit)? = null,
     isWatchLaterSaved: Boolean = false,
+    /** Resolved formats for this video, when the caller has them. */
+    videoInfo: VideoInfo? = null,
 ) {
-    var selectedAudio by remember { mutableStateOf(AUDIO_FORMATS[2]) }
-    var selectedQuality by remember { mutableStateOf(VIDEO_QUALITIES.first { it.height == 1080 }) }
+    // Real resolved options when available, static fallback otherwise.
+    // (No visual change: the same QualityRow/FormatRow render these.)
+    val qualities: List<VideoQualityOption> = videoInfo?.let { info ->
+        info.availableHeights().mapNotNull { height ->
+            info.bestVideoFormatAtHeight(height)?.let { format ->
+                VideoQualityOption(
+                    label = if (height >= 2160) "4K" else "${height}p",
+                    height = height,
+                    formatId = height.toString(),
+                    sizeEstimate = formatSizeLabel(format.fileSize),
+                )
+            }
+        }.ifEmpty { null }
+    } ?: VIDEO_QUALITIES
+    val audioFormats: List<AudioFormat> = videoInfo?.let { info ->
+        val best = info.bestAudioFormat()
+        info.bestAudioPerExt().map { format ->
+            val bitrate = if (format.audioBitrate > 0) " ${format.audioBitrate}K" else ""
+            AudioFormat(
+                // Id shape matches DownloadRepository.resolvePlan's audio
+                // parsing ("m4a-…"/"opus-…" pick that container, anything
+                // else means best audio, real container kept).
+                id = "${format.ext.lowercase()}-${format.audioBitrate}",
+                label = "${format.ext.uppercase()}$bitrate",
+                note = if (format == best) "BEST" else "",
+                sizeEstimate = formatSizeLabel(format.fileSize),
+            )
+        }.ifEmpty { null }
+    } ?: AUDIO_FORMATS
+    var selectedAudio by remember { mutableStateOf(audioFormats.firstOrNull { it.note == "BEST" } ?: audioFormats.firstOrNull() ?: AUDIO_FORMATS[2]) }
+    var selectedQuality by remember { mutableStateOf(qualities.firstOrNull { it.height == 1080 } ?: qualities.firstOrNull() ?: VIDEO_QUALITIES.first()) }
     var audioOnly by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -543,7 +588,7 @@ fun FormatSheet(
             color = VyroText,
         )
         Spacer(Modifier.height(8.dp))
-        VIDEO_QUALITIES.forEach { quality ->
+        qualities.forEach { quality ->
             QualityRow(
                 label = quality.label,
                 note = when (quality.height) {
@@ -565,7 +610,7 @@ fun FormatSheet(
         )
         if (audioOnly) {
             Spacer(Modifier.height(4.dp))
-            AUDIO_FORMATS.forEach { format ->
+            audioFormats.forEach { format ->
                 FormatRow(format = format, selected = format == selectedAudio, onSelect = { selectedAudio = it })
             }
         }

@@ -64,7 +64,10 @@ object DownloadNotifier {
         val totalBytes = active.sumOf { it.totalBytes.coerceAtLeast(0) }
         val downloaded = active.sumOf { it.downloadedBytes }
         val speed = active.sumOf { it.speedBytesPerSec }
-        val percent = if (totalBytes > 0) (downloaded * 100 / totalBytes).toInt() else 0
+        // STAGE C (audit 3.19): clamp to 0..100 — downloaded can exceed
+        // total (e.g. the old Range-200 bug), and setProgress(100, >100)
+        // is undefined behaviour.
+        val percent = if (totalBytes > 0) (downloaded * 100 / totalBytes).toInt().coerceIn(0, 100) else 0
         val title: String
         val text: String
         when {
@@ -115,7 +118,12 @@ object DownloadNotifier {
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(
-                COMPLETED_NOTIFICATION_BASE + (task.id % 10_000).toInt(),
+                // STAGE C (audit 3.19): the notification id is the task's
+                // own id (Room auto-increment, small in practice) — the old
+                // `id % 10_000` made tasks 1 and 10001 overwrite each
+                // other's completion/failure notifications. Separate bases
+                // keep completed vs failed notifications distinct.
+                COMPLETED_NOTIFICATION_BASE + task.id.toInt(),
                 notification,
             )
         }
@@ -133,7 +141,9 @@ object DownloadNotifier {
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(
-                FAILED_NOTIFICATION_BASE + (task.id % 10_000).toInt(),
+                // STAGE C (audit 3.19): stable unique id per task — see
+                // showCompleted above (no `id % 10_000` collision).
+                FAILED_NOTIFICATION_BASE + task.id.toInt(),
                 notification,
             )
         }

@@ -25,7 +25,10 @@ class EngineDownloadQueue(context: Context) : DownloadQueue {
 
     fun repository(): DownloadRepository = repository
 
-    override fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long {
+    // STAGE C (audit 3.16): suspend now — DownloadRepository.enqueue is a
+    // suspend fun (no runBlocking Room insert); the DownloadQueue
+    // interface and its callers were updated to match.
+    override suspend fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long {
         // FormatSheet passes the audio id ("m4a-128", "mp3-320", …) or the
         // video height ("360", "720", …). The repository wants the
         // "a:<id>" / "v:<height>" form.
@@ -49,9 +52,13 @@ class EngineDownloadQueue(context: Context) : DownloadQueue {
 
     override fun localUri(id: Long): Uri? {
         val file = repository.localFile(id) ?: return null
+        // STAGE C (audit 3.19): return null when FileProvider fails —
+        // the old Uri.fromFile fallback throws FileUriExposedException
+        // on Android 7+ in the share/play path. Callers treat null as
+        // "cannot share/play this file".
         return runCatching {
             FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
-        }.getOrNull() ?: Uri.fromFile(file)
+        }.getOrNull()
     }
 
     override fun downloadedFile(id: Long): File? = repository.localFile(id)

@@ -32,9 +32,14 @@ class DownloadService : Service() {
         repository = DownloadRepository.get(this)
         scope.launch {
             while (true) {
+                // STAGE C (audit 3.10): MERGING counts as active — the old
+                // check only counted DOWNLOADING/QUEUED, so the service
+                // stopped itself mid-merge and the merge ran with no
+                // foreground protection (killable mid-merge).
                 val active = repository.tasks.value.filter {
                     it.statusEnum == DownloadStatus.DOWNLOADING ||
-                        it.statusEnum == DownloadStatus.QUEUED
+                        it.statusEnum == DownloadStatus.QUEUED ||
+                        it.statusEnum == DownloadStatus.MERGING
                 }
                 if (active.isEmpty()) {
                     // Idle: stop after a short grace period (a new download
@@ -42,7 +47,8 @@ class DownloadService : Service() {
                     delay(5_000)
                     val stillIdle = repository.tasks.value.none {
                         it.statusEnum == DownloadStatus.DOWNLOADING ||
-                            it.statusEnum == DownloadStatus.QUEUED
+                            it.statusEnum == DownloadStatus.QUEUED ||
+                            it.statusEnum == DownloadStatus.MERGING
                     }
                     if (stillIdle) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -65,12 +71,19 @@ class DownloadService : Service() {
             this,
             repository.tasks.value.filter {
                 it.statusEnum == DownloadStatus.DOWNLOADING ||
-                    it.statusEnum == DownloadStatus.QUEUED
+                    it.statusEnum == DownloadStatus.QUEUED ||
+                    it.statusEnum == DownloadStatus.MERGING
             },
         )
         startForeground(DownloadNotifier.PROGRESS_NOTIFICATION_ID, initial)
         when (intent?.action) {
             ACTION_STOP -> {
+                // STAGE C (audit 3.10): stop() must actually stop the
+                // downloads — pausing every active task first. The old code
+                // only stopped the service while the repository kept
+                // downloading (and runDownload's finally → kickQueue()
+                // restarted the service if any job was active).
+                repository.pauseAllActive()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -108,7 +121,10 @@ class DownloadService : Service() {
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            // STAGE C (audit 3.10): runCatching like start() — a bare
+            // startService() from the background on Android 12+ can throw
+            // (ForegroundServiceStartNotAllowedException / IllegalState).
+            runCatching { context.startService(intent) }
         }
     }
 }

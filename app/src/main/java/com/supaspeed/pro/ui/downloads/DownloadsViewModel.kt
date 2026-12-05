@@ -59,7 +59,9 @@ data class FailedDownload(
  * Resume re-enqueues it (system DownloadManager has no true pause).
  */
 interface DownloadQueue {
-    fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long
+    // STAGE C (audit 3.16): suspend — the engine enqueue does a Room
+    // insert, which must not runBlocking on the calling thread.
+    suspend fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long
     fun pause(id: Long)
     fun resume(id: Long)
     fun cancel(id: Long)
@@ -72,7 +74,12 @@ class DownloadManagerQueue(private val context: Context) : DownloadQueue {
     private val dm: DownloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     private val metaPrefs = context.getSharedPreferences("supaspeed_download_meta", Context.MODE_PRIVATE)
 
-    override fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long {
+    // STAGE C (audit 3.16): the DownloadManager call itself is synchronous,
+    // so the suspend override delegates to the plain enqueueNow() below.
+    override suspend fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long =
+        enqueueNow(video, formatId, qualityLabel, cookies)
+
+    private fun enqueueNow(video: VideoItem, formatId: String, qualityLabel: String, cookies: String?): Long {
         val request = DownloadManager.Request(Uri.parse(video.videoUrl))
             .setTitle(video.title)
             .setDescription("VYRO • $qualityLabel • $formatId")
@@ -102,7 +109,7 @@ class DownloadManagerQueue(private val context: Context) : DownloadQueue {
         val title = metaPrefs.getString("title_$id", "Video") ?: "Video"
         val thumb = metaPrefs.getString("thumb_$id", "") ?: ""
         metaPrefs.edit().remove("paused_$id").apply()
-        enqueue(VideoItem(id.toString(), title, "", "", "", 0, thumb, url), "mp4", "Best available", null)
+        enqueueNow(VideoItem(id.toString(), title, "", "", "", 0, thumb, url), "mp4", "Best available", null)
     }
 
     override fun cancel(id: Long) {
@@ -189,8 +196,12 @@ class DownloadsViewModel(
     fun setFilter(filter: String) { _filter.value = filter }
 
     fun enqueue(video: VideoItem, formatId: String, qualityLabel: String, cookies: String? = null) {
-        queue.enqueue(video, formatId, qualityLabel, cookies)
-        viewModelScope.launch { refresh() }
+        // STAGE C (audit 3.16): queue.enqueue is suspend now (Room insert
+        // without runBlocking) — launched in the ViewModel scope.
+        viewModelScope.launch {
+            queue.enqueue(video, formatId, qualityLabel, cookies)
+            refresh()
+        }
     }
 
     fun pause(id: Long) { queue.pause(id); viewModelScope.launch { refresh() } }

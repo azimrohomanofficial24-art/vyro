@@ -350,10 +350,15 @@ private fun MainNavHost(
             showAllFilesPrompt = true
             return
         }
-        doEnqueue(
-            repository, navController, context,
-            PendingDownload(video, formatId, qualityLabel, audioMode, cookies),
-        )
+        // STAGE C (audit 3.16): doEnqueue is suspend now — launched in the
+        // NavHost's coroutine scope (Main, so the toast + navigation below
+        // run on the main thread as before).
+        scope.launch {
+            doEnqueue(
+                repository, navController, context,
+                PendingDownload(video, formatId, qualityLabel, audioMode, cookies),
+            )
+        }
     }
 
     fun navigateTab(tab: BottomTab) {
@@ -645,7 +650,11 @@ private fun MainNavHost(
                 // on the next download until access is granted.
                 pendingDownload?.let { pending ->
                     pendingDownload = null
-                    doEnqueue(repository, navController, context, pending)
+                    // STAGE C (audit 3.16): doEnqueue is suspend now —
+                    // launched in the NavHost's coroutine scope.
+                    scope.launch {
+                        doEnqueue(repository, navController, context, pending)
+                    }
                 }
             },
         )
@@ -681,8 +690,10 @@ private fun MainNavHost(
 }
 
 /** The actual enqueue + toast + jump to Downloads, after the All-files
- *  gate in [MainNavHost] has passed (or the user chose the app folder). */
-private fun doEnqueue(
+ *  gate in [MainNavHost] has passed (or the user chose the app folder).
+ *  STAGE C (audit 3.16): suspend — repository.enqueue is a suspend fun
+ *  now (Room insert without runBlocking). */
+private suspend fun doEnqueue(
     repository: DownloadRepository,
     navController: androidx.navigation.NavHostController,
     context: Context,

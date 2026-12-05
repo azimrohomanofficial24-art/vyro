@@ -11,6 +11,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** Download states persisted in Room. */
@@ -57,6 +59,13 @@ data class DownloadTaskEntity(
     val audioFormatId: String = "",
     val audioTotalBytes: Long = -1,
     val audioChunkJson: String? = null,
+    /**
+     * STAGE C (audit 3.8): persisted transient-failure retry counter.
+     * Incremented on each back-off retry of a probe/download failure,
+     * reset to 0 on success and on a manual retry (resume). A crash-restart
+     * also resets it, so a task gets a fresh budget in the new process.
+     */
+    val retryCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null,
 ) {
@@ -80,8 +89,75 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
     fun getAllFlow(): Flow<List<DownloadTaskEntity>>
 
-    @Query("SELECT * FROM download_tasks WHERE status IN ('QUEUED','DOWNLOADING','PAUSED') ORDER BY createdAt ASC")
+    // STAGE C (audit 3.8): MERGING is active work — a process killed
+    // mid-merge must be reset to QUEUED on restart like DOWNLOADING, not
+    // left orphaned forever.
+    @Query("SELECT * FROM download_tasks WHERE status IN ('QUEUED','DOWNLOADING','PAUSED','MERGING') ORDER BY createdAt ASC")
     suspend fun getActive(): List<DownloadTaskEntity>
+
+    /**
+     * STAGE C (audit 3.19): duplicate-enqueue guard — the active task for
+     * the same video + quality label, if one exists. Matched on
+     * qualityLabel (not formatId) because the stored formatId is the
+     * concrete yt-dlp id assigned at resolve time, while the enqueue spec
+     * is "v:<height>" / "a:<id>".
+     */
+    @Query("SELECT * FROM download_tasks WHERE videoId = :videoId AND qualityLabel = :qualityLabel AND status IN ('QUEUED','DOWNLOADING','PAUSED','MERGING') ORDER BY createdAt DESC LIMIT 1")
+    suspend fun findActiveByVideoAndLabel(videoId: String, qualityLabel: String): DownloadTaskEntity?
+
+    /**
+     * STAGE C (audit 3.12): file paths whose temp files must survive the
+     * startup orphan sweep — any task that can still resume or retry
+     * (including FAILED, which a manual retry resumes).
+     */
+    @Query("SELECT filePath FROM download_tasks WHERE status IN ('QUEUED','DOWNLOADING','PAUSED','MERGING','FAILED')")
+    suspend fun getResumeableFilePaths(): List<String>
+
+    /** STAGE C (audit 3.8): persist the transient-failure retry counter. */
+    @Query("UPDATE download_tasks SET retryCount = :count WHERE id = :id")
+    suspend fun updateRetryCount(id: Long, count: Int)
+
+    /**
+     * STAGE C (audit 3.5): throttled progress write that can never
+     * resurrect a terminal status — the UPDATE only applies while the row
+     * is still DOWNLOADING, so a tick launched just before completion or
+     * pause cannot flip a COMPLETED/PAUSED/FAILED row back.
+     */
+    @Query("UPDATE download_tasks SET downloadedBytes = :downloaded, totalBytes = :total, speedBytesPerSec = :speed, etaSeconds = :eta, chunkJson = :chunkJson WHERE id = :id AND status = 'DOWNLOADING'")
+    suspend fun updateProgressIfDownloading(
+        id: Long,
+        downloaded: Long,
+        total: Long,
+        speed: Long,
+        eta: Long,
+        chunkJson: String?,
+    )
+
+    /**
+     * STAGE C (audit 3.5/3.11): merged-download equivalent of
+     * [updateProgressIfDownloading] — video + audio chunk progress are
+     * written in ONE query (atomic) instead of two separate queries a
+     * crash could split, and only while still DOWNLOADING.
+     */
+    @Query("UPDATE download_tasks SET downloadedBytes = :downloaded, totalBytes = :total, speedBytesPerSec = :speed, etaSeconds = :eta, chunkJson = :chunkJson, audioChunkJson = :audioChunkJson WHERE id = :id AND status = 'DOWNLOADING'")
+    suspend fun updateMergedProgressIfDownloading(
+        id: Long,
+        downloaded: Long,
+        total: Long,
+        speed: Long,
+        eta: Long,
+        chunkJson: String?,
+        audioChunkJson: String?,
+    )
+
+    /**
+     * STAGE C (audit 3.5/3.11): persist resume state without touching the
+     * status column, so the final chunk snapshot can be saved when a
+     * download ends early (pause/cancel/failure) without ever flipping a
+     * terminal status back to DOWNLOADING.
+     */
+    @Query("UPDATE download_tasks SET chunkJson = :chunkJson WHERE id = :id")
+    suspend fun updateChunkProgress(id: Long, chunkJson: String?)
 
     @Query("SELECT * FROM download_tasks WHERE status = 'QUEUED' ORDER BY createdAt ASC LIMIT 1")
     suspend fun getNextQueued(): DownloadTaskEntity?
@@ -131,11 +207,22 @@ interface DownloadTaskDao {
     suspend fun deleteAllCompleted()
 }
 
-@Database(entities = [DownloadTaskEntity::class], version = 2, exportSchema = false)
+@Database(entities = [DownloadTaskEntity::class], version = 3, exportSchema = false)
 abstract class DownloadDatabase : RoomDatabase() {
     abstract fun downloadTaskDao(): DownloadTaskDao
 
     companion object {
+        /**
+         * STAGE C (audit 3.8): v2 -> v3 adds the persisted retry counter.
+         * A real migration (not destructive): existing rows keep their
+         * tasks and part files, new rows default to 0 retries.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN retryCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: DownloadDatabase? = null
 
@@ -145,7 +232,7 @@ abstract class DownloadDatabase : RoomDatabase() {
                     context.applicationContext,
                     DownloadDatabase::class.java,
                     "supaspeed_downloads.db",
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                ).addMigrations(MIGRATION_2_3).fallbackToDestructiveMigration().build().also { instance = it }
             }
     }
 }

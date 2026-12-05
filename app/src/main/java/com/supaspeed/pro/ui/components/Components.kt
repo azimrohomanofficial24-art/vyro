@@ -108,24 +108,45 @@ data class VideoQualityOption(
 )
 
 /** Audio formats offered by the quality sheet. The engine merges the best
- *  audio stream with video-only streams, so these are always real choices. */
+ *  audio stream with video-only streams, so these are always real choices.
+ *
+ *  STAGE E — HONEST LABELS: there is NO real MP3 here. The old "MP3 320K"
+ *  entry only asked the engine for its best audio stream and kept that
+ *  stream's real container (m4a/opus/webm) — the user got a non-MP3 file
+ *  labelled MP3. A literal .mp3 needs ffmpeg-kit-audio/full + a transcode
+ *  step; this app ships ffmpeg-kit-min (stream copy only), so no MP3
+ *  output can be produced. The entry is therefore renamed "Best Audio"
+ *  (id "mp3-320" kept so DownloadRepository.resolvePlan's `mp3` branch
+ *  still maps it to best-audio). Sizes are "size unknown": these are the
+ *  FALLBACK options used only when the caller has no resolved formats —
+ *  the old "~2 MB"/"~9 MB" figures were guesses, never real sizes. When
+ *  resolved formats are available, FormatSheet builds the list from them
+ *  instead (see DownloadsScreen.FormatSheet). */
 val AUDIO_FORMATS: List<AudioFormat> = listOf(
-    AudioFormat("m4a-48", "M4A 48K", "LITE", "~2 MB"),
-    AudioFormat("opus-50", "Opus 50K", "", "~2 MB"),
-    AudioFormat("m4a-128", "M4A 128K", "FAST", "~4 MB"),
-    AudioFormat("mp3-320", "MP3 320K", "BEST", "~9 MB"),
+    AudioFormat("m4a-48", "M4A 48K", "LITE", "size unknown"),
+    AudioFormat("opus-50", "Opus 50K", "", "size unknown"),
+    AudioFormat("m4a-128", "M4A 128K", "FAST", "size unknown"),
+    AudioFormat("mp3-320", "Best Audio", "BEST", "size unknown"),
 )
 
 /** Video qualities offered by the quality sheet (design screen 08).
- *  4K/1080p/720p/480p/360p — every one is delivered WITH audio by the engine
- *  (video-only stream + audio stream merged), so no quality on this list
- *  can produce a silent file. */
+ *  4K/1080p/720p/480p/360p — FALLBACK list only, used when the caller
+ *  has no resolved formats for the video. Sizes are "size unknown": the
+ *  old "~280 MB"/"~120 MB" figures were guesses, and a quality on this
+ *  list may not even exist for the video (resolvePlan silently
+ *  downgrades, e.g. "4K" -> 1080p). When resolved formats are available,
+ *  FormatSheet offers only the heights that exist, with their real
+ *  sizes. Audio is NOT guaranteed for every quality: a video-only
+ *  stream with no pairable audio (or unknown audio) is flagged on the
+ *  download plan (VideoDownloadPlan.audioMissing/audioUnknown) — the
+ *  old comment claiming no option here can produce a silent file was
+ *  wrong. */
 val VIDEO_QUALITIES: List<VideoQualityOption> = listOf(
-    VideoQualityOption("4K", 2160, "2160", "~280 MB"),
-    VideoQualityOption("1080p", 1080, "1080", "~120 MB"),
-    VideoQualityOption("720p", 720, "720", "~60 MB"),
-    VideoQualityOption("480p", 480, "480", "~35 MB"),
-    VideoQualityOption("360p", 360, "360", "~25 MB"),
+    VideoQualityOption("4K", 2160, "2160", "size unknown"),
+    VideoQualityOption("1080p", 1080, "1080", "size unknown"),
+    VideoQualityOption("720p", 720, "720", "size unknown"),
+    VideoQualityOption("480p", 480, "480", "size unknown"),
+    VideoQualityOption("360p", 360, "360", "size unknown"),
 )
 
 fun formatDuration(seconds: Long): String {
