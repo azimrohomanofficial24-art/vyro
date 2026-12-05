@@ -337,6 +337,9 @@ def _classify_error(exc):
     if (
         "private video" in low
         or "login required" in low
+        or "logged-in" in low
+        or "log in" in low
+        or "requires login" in low
         or "sign in" in low
         or "age" in low and "confirm" in low
         or "this video is unavailable" in low

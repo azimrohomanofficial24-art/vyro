@@ -131,3 +131,69 @@ really ran.
 - The Kotlin side of Stage B1 is verified by code review + the
   GitHub build, not by a local compile (no Android toolchain in
   this VM).
+
+## Stage B2 — Platform verification + Explore tab fix (v1.3.1, code 7)
+
+### Live platform probes (real network, VM, 2026-12-05 ~12:00 +06)
+
+| Platform | Probe URL | Result |
+|---|---|---|
+| YouTube Shorts | `youtube.com/shorts/dQw4w9WgXcQ` | OK, 2.6 s, 44 formats |
+| YouTube Music | `music.youtube.com/watch?v=dQw4w9WgXcQ` | OK, 2.8 s, 44 formats |
+| Facebook | `facebook.com/facebook/videos/10153231379946729/` | OK, 1.9 s, 2 formats — **public-video support VERIFIED** |
+| Vimeo | `vimeo.com/76979871` | FAIL in 1.3 s: "web client only works when logged-in" — login-gated, **not bypassed** (correct behavior) |
+| Instagram / TikTok / X / Pinterest / Reddit / Threads | — | **Not verified.** No confirmed-public test URL was available in-session; detection works, resolve is unproven, no support claimed. |
+
+Capability matrix after B2: **YouTube verified. Facebook verified
+for public videos** (2 formats only — the extractor returns few
+streams for this video; quality coverage is thin). **Vimeo:
+login-gated** — the app reports `MEDIA_UNAVAILABLE` and does not
+attempt credential bypass. All others: detection only.
+
+One classifier gap found by the Vimeo probe and fixed in B2:
+yt-dlp's wording is "logged-in", which the Stage B1 classifier did
+not match ("login required" only), so it fell through to
+`EXTRACTION_FAILED`. The classifier now also matches "logged-in",
+"log in" and "requires login" → `MEDIA_UNAVAILABLE`. Verified
+offline against the exact Vimeo message; URL-detection suite still
+49/49.
+
+### Explore tab fix (user report 2026-12-05 12:01 +06)
+
+Report: *"Explore navbar and onno search bar kaj kore na"* — the
+Explore bottom-nav item and the other search bar do not work.
+Build the user was on is unconfirmed (#38/1.2.8 or #40/1.2.9).
+
+What was verified from the code (no guessing):
+- Route `explore` IS registered (`MainActivity`, `composable("explore")`).
+- Bottom-nav tap IS wired (`navigateTab`: `popUpTo("home")` +
+  `launchSingleTop`, no-op on the current tab).
+- `SupaspeedSearchBar` IS wired (typing → `onQueryChange`, IME
+  Search → `viewModel.search`).
+- So the failure is at runtime, when `ExploreScreen` composes.
+
+Root cause found: `ExploreScreen` was the **only** screen still
+creating `HomeViewModel` — the app's only `AndroidViewModel` — with
+a bare `viewModel()` call. `HomeScreen` got an explicit factory in
+round 12 and build #38 opened after that; builds #35–#37 crashed
+on launch with the identical pattern on Home. Every other screen
+in the app already uses an explicit factory. Fix: `ExploreScreen`
+now builds `HomeViewModel` with the same explicit factory
+(`HomeViewModel(applicationContext as Application)`), matching
+`HomeScreen`/`DownloadsScreen` exactly. No visual or navigation
+change.
+
+Still to confirm on-device (needs the parent to ask the user):
+which build he was on, and whether tapping Explore crashed the app
+or silently did nothing. If it silently did nothing on #40, the
+factory theory is wrong and the next step is the crash log /
+diagnostic matrix — recorded here honestly, not assumed.
+
+### Stage C and D — delegated (running in parallel)
+
+Stage C (download manager: ChunkedDownloader/DownloadRepository/
+DownloadService/DownloadPaths fixes, audit §3) and Stage D/E
+(media merge + format-selection scoring + FormatSheet real data)
+were delegated to two subagents with clean, non-overlapping file
+ownership. Integration, stress tests and this doc's next update
+follow when they report back.

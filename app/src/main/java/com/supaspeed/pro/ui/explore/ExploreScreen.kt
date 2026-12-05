@@ -72,7 +72,25 @@ fun ExploreScreen(
     onOpenPlayer: (VideoItem) -> Unit,
     onOpenDetails: (VideoItem) -> Unit = {},
     onDownloadEnqueue: (VideoItem, AudioFormat, VideoQualityOption, Boolean) -> Unit,
-    viewModel: HomeViewModel = viewModel(),
+    // STAGE B2 (2026-12-05): explicit factory, same as HomeScreen
+    // (round 12). HomeViewModel is the app's only AndroidViewModel and
+    // the bare viewModel() call is the one unproven thing on the
+    // launch path — builds #35–#37 crashed on launch with exactly
+    // this pattern on Home, and #38 opened once Home got the explicit
+    // factory. Explore was the only screen left on bare viewModel(),
+    // and the user reports the Explore tab + its search bar do not
+    // work (route IS registered, bottom-nav navigation IS wired, the
+    // search bar IS wired — the failure is at ViewModel creation when
+    // the screen composes). Building it here with the Application,
+    // exactly like HomeScreen/DownloadsScreen, removes the doubt.
+    viewModel: HomeViewModel = run {
+        val ctx = LocalContext.current
+        viewModel(factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                HomeViewModel(ctx.applicationContext as android.app.Application) as T
+        })
+    },
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
